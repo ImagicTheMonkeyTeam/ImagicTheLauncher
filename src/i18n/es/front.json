@@ -469,7 +469,6 @@
     "Aposentado": "Retirado",
     "só no PortWatch": "solo en PortWatch",
     "No limite": "Al límite",
-    "Instalados neste PC:": "Instalados en este PC:",
     "Ports para PC, pela nota do PortWatch": "Ports para PC, según la puntuación de PortWatch",
     "Para o meu PC": "Para mi PC",
     "Recarregar o ranking": "Recargar el ranking",
@@ -564,7 +563,7 @@
     "Copiar endereço": "Copiar dirección",
     "Endereço": "Dirección",
     "Todos {n}": "Todos {n}",
-    "Em português": "En portugués",
+    "Em português": "En español",
     "Endereço {address} copiado.": "Dirección {address} copiada.",
     "Servidores de todas as plataformas, só para consulta": "Servidores de todas las plataformas, solo para consulta",
     "Buscar servidor ou tag": "Buscar servidor o etiqueta",
@@ -898,5 +897,7 @@
     "Tirar este port do PC": "Quitar este port de tu PC",
     "Os backups ficam na pasta de dados do launcher. Veja onde em Configurações.": "Las copias quedan en la carpeta de datos del launcher. Mira dónde en Ajustes.",
     "Você abriu outra cópia do launcher. Esta já estava aberta: feche para usar a outra.": "Abriste otra copia del launcher. Esta ya estaba abierta: ciérrala para usar la otra.",
-    "Vale também para: {ports}. Eles leem o mesmo arquivo de teclas.": "También vale para: {ports}. Leen el mismo archivo de teclas."
+    "Vale também para: {ports}. Eles leem o mesmo arquivo de teclas.": "También vale para: {ports}. Leen el mismo archivo de teclas.",
+    "Falta algo que este port precisa para abrir. Instale abaixo antes de jogar.": "Falta algo que este port necesita para abrirse. Instálalo abajo antes de jugar.",
+    "Seus ports": "Tus ports"
 }

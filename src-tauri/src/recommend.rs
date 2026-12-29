@@ -27,15 +27,17 @@ fn num(v: f64, places: usize) -> String {
 const MIN_FPS: f64 = 20.0;
 
 /// Among the ports the launcher installs that fit the PC (brand, video memory, RAM), playable,
-/// not retired and without a suspicious score: the best PortWatch score, skipping those whose
-/// estimate for this PC is under 20 FPS while another one is above.
+/// not retired and without a suspicious score: the best PortWatch score (the faster one on a tie),
+/// skipping those under 20 FPS on this PC, or on its brand of card, while another one is above.
 pub fn recommend(builds: &[Build], installable: impl Fn(&str) -> bool, pc: &Pc, estimates: &BTreeMap<String, Estimate>) -> Option<Pick> {
     let mut fit: Vec<&Build> = builds
         .iter()
         .filter(|b| installable(&b.id) && !b.retired && !b.burst && b.score.is_some() && b.fits(pc.vendor, pc.vram_gb, pc.ram_gb))
         .collect();
-    fit.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-    let fast = |b: &&&Build| estimates.get(&b.id).is_none_or(|e| e.fps >= MIN_FPS);
+    // The estimate for this PC, or the FPS reported for its brand of card.
+    let fps = |b: &Build| estimates.get(&b.id).map(|e| e.fps).or_else(|| b.fps_for(pc.vendor));
+    fit.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then(fps(b).partial_cmp(&fps(a)).unwrap_or(std::cmp::Ordering::Equal)));
+    let fast = |b: &&&Build| fps(b).is_none_or(|v| v >= MIN_FPS);
     let best = fit.iter().find(fast).or(fit.first())?;
     let mut reasons = vec![tr!("Nota {score} no PortWatch, a maior entre os ports que cabem no seu PC.", score = num(best.score.unwrap_or(0.0), 1))];
     match (estimates.get(&best.id), best.fps_for(pc.vendor)) {
@@ -86,6 +88,18 @@ mod tests {
         let again = recommend(&catalog.builds, all, &pc, &fast).unwrap();
         assert_eq!(again.id, top.id);
         assert!(again.reasons[1].contains("≈ 41 FPS") && again.reasons[1].contains("(PCs com a mesma placa)"), "{:?}", again.reasons);
+
+        // Same score: the faster one. Slow on this brand of card: another one takes its place.
+        let like = |id: &str, score: f64, fps: f64| {
+            let mut b = catalog.build(&top.id).unwrap().clone();
+            (b.id, b.score) = (id.into(), Some(score));
+            b.nvidia = b.nvidia.map(|mut v| { v.fps = Some(fps); v });
+            b
+        };
+        let pick = |builds: &[Build]| recommend(builds, all, &pc, &BTreeMap::new()).unwrap().id;
+        assert_eq!(pick(&[like("a", 30.0, 25.0), like("b", 30.0, 32.0)]), "b");
+        assert_eq!(pick(&[like("a", 90.0, 11.0), like("b", 30.0, 32.0)]), "b");
+        assert_eq!(pick(&[like("a", 90.0, 11.0), like("b", 30.0, 12.0)]), "a", "nothing better: the best score stays");
 
         assert_eq!(recommend(&catalog.builds, |id| id == "vodka", &pc, &BTreeMap::new()).map(|p| p.id), Some("vodka".into()));
         assert_eq!(recommend(&catalog.builds, |_| false, &pc, &BTreeMap::new()), None);

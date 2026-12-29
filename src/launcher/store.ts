@@ -613,21 +613,25 @@ async function playFromShortcut() {
     opening = true;
     try {
         const id = await call<string | null>('play_take');
-        if (!id) return;
-        setPage({ name: 'port', id });
-        await refreshBoot().catch(() => null);
-        if (playing() || launching()) {
-            const text = t('{name} já está aberto ou abrindo.', { name: portName(playing() ?? launching() ?? id) });
-            pushBanner({ id: `launch:${id}`, tone: 'neutral', text });
-            return;
-        }
-        const changed = await launchPort(id);
-        if (changed) setExeChanged({ id, text: changed, noMods: false });
+        if (id) await openAndPlay(id);
     } catch (error) {
         pushBanner({ id: 'shortcut', tone: 'danger', text: String(error) });
     } finally {
         opening = false;
     }
+}
+
+/** The port's page with the port opening: what stops it, if anything, shows right there. */
+export async function openAndPlay(id: string) {
+    setPage({ name: 'port', id });
+    await refreshBoot().catch(() => null);
+    if (playing() || launching()) {
+        const text = t('{name} já está aberto ou abrindo.', { name: portName(playing() ?? launching() ?? id) });
+        pushBanner({ id: `launch:${id}`, tone: 'neutral', text });
+        return;
+    }
+    const changed = await launchPort(id);
+    if (changed) setExeChanged({ id, text: changed, noMods: false });
 }
 
 async function checkLauncher(auto: boolean) {

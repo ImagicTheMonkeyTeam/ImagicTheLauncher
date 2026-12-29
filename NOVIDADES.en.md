@@ -1,5 +1,11 @@
 # What's new
 
+## v0.6.1 · 29/12/2026
+- NOVO: **Your ports**, at the top of the Ranking, with a Play button: open the launcher and play in one click.
+- CORRIGIDO: the launcher's recommendation takes into account the FPS on your brand of card. Before, it could pick a very slow port.
+- MELHOROU: in **Servers**, the language filter follows the launcher's language.
+- MELHOROU: when something the port needs is missing, its page says so at the top, with the install button.
+
 ## v0.6.0 · 29/12/2026
 - NOVO: the launcher speaks English, Portuguese and Spanish. It opens in your Windows language; you can change it in **Settings**.
 - NOVO: the port page now has tabs: **Overview**, **How it runs**, **Mods**, **Saves**, **Tuning** and **Sessions**.

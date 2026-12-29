@@ -469,7 +469,6 @@
     "Aposentado": "Retired",
     "só no PortWatch": "PortWatch only",
     "No limite": "Borderline",
-    "Instalados neste PC:": "Installed on this PC:",
     "Ports para PC, pela nota do PortWatch": "PC ports, by PortWatch score",
     "Para o meu PC": "For my PC",
     "Recarregar o ranking": "Reload the ranking",
@@ -564,7 +563,7 @@
     "Copiar endereço": "Copy address",
     "Endereço": "Address",
     "Todos {n}": "All {n}",
-    "Em português": "In Portuguese",
+    "Em português": "In English",
     "Endereço {address} copiado.": "Address {address} copied.",
     "Servidores de todas as plataformas, só para consulta": "Servers from all platforms, for reference only",
     "Buscar servidor ou tag": "Search server or tag",
@@ -898,5 +897,7 @@
     "Tirar este port do PC": "Remove this port from your PC",
     "Os backups ficam na pasta de dados do launcher. Veja onde em Configurações.": "Backups stay in the launcher's data folder. See where in Settings.",
     "Você abriu outra cópia do launcher. Esta já estava aberta: feche para usar a outra.": "You opened another copy of the launcher. This one was already open: close it to use the other.",
-    "Vale também para: {ports}. Eles leem o mesmo arquivo de teclas.": "Also applies to: {ports}. They read the same key file."
+    "Vale também para: {ports}. Eles leem o mesmo arquivo de teclas.": "Also applies to: {ports}. They read the same key file.",
+    "Falta algo que este port precisa para abrir. Instale abaixo antes de jogar.": "Something this port needs to open is missing. Install it below before playing.",
+    "Seus ports": "Your ports"
 }

@@ -1,5 +1,11 @@
 # Novedades
 
+## v0.6.1 · 29/12/2026
+- NOVO: **Tus ports**, arriba en el Ranking, con el botón Jugar: abre el launcher y juega con un clic.
+- CORRIGIDO: la recomendación del launcher tiene en cuenta los FPS en tu marca de tarjeta. Antes podía indicar un port muy lento.
+- MELHOROU: en **Servidores**, el filtro de idioma sigue el idioma del launcher.
+- MELHOROU: cuando falta algo para que el port se abra, la página lo dice arriba, con el botón para instalarlo.
+
 ## v0.6.0 · 29/12/2026
 - NOVO: el launcher habla español, inglés y portugués. Se abre en el idioma de Windows; puedes cambiarlo en **Ajustes**.
 - NOVO: la página del port ahora tiene pestañas: **Resumen**, **Cómo funciona**, **Mods**, **Partidas**, **Opciones** y **Sesiones**.

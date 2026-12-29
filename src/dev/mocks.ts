@@ -96,7 +96,7 @@ const otherPlatforms = () =>
         platform,
         web: join.startsWith('https://'),
         access,
-        portuguese
+        languages: (portuguese ? ['pt'] : ['en']) as Lang[]
     })) satisfies Server[];
 let notesSeen = false;
 const updated = new Set<string>();
@@ -1339,7 +1339,7 @@ export async function mock(command: string, args: Record<string, unknown> = {}):
                               platform: 'fastermp',
                               web: false,
                               access: null,
-                              portuguese: s.tags.includes('br') || s.name.includes('[BR]')
+                              languages: (s.tags.includes('br') || s.name.includes('[BR]') ? ['pt'] : []) as Lang[]
                           })) as Server[]
                       )
                           .concat(scenario === 'parcial' ? [] : otherPlatforms())

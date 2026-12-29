@@ -662,6 +662,11 @@ export function PortPage(props: { id: string }) {
                                 <NewVersion id={props.id} />
                                 <LastExit id={props.id} />
                                 <Show when={lacking(v())}>
+                                    <Note>
+                                        {t(
+                                            'Falta algo que este port precisa para abrir. Instale abaixo antes de jogar.'
+                                        )}
+                                    </Note>
                                     <Runtimes view={v()} onDone={refetch} />
                                 </Show>
                                 {info()}

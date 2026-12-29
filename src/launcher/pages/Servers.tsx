@@ -21,7 +21,7 @@ import type { PinnedServer, Server, ServersView, SixmView } from '@/launcher/typ
 import { call, open, reason, settled } from '@/lib/api';
 import { ago, megabytes } from '@/lib/format';
 import { keepScroll } from '@/lib/hooks';
-import { t, tn } from '@/lib/i18n';
+import { lang, t, tn } from '@/lib/i18n';
 
 const COLUMNS = 'grid-cols-[minmax(0,1fr)_6rem_10rem]';
 
@@ -219,7 +219,8 @@ function ServerRow(props: { server: Server; onCopy: (join: string) => void }) {
 // Kept across pages, like the Ranking filter.
 const [query, setQuery] = createSignal('');
 const [platform, setPlatform] = createSignal<Platform>('all');
-const [portuguese, setPortuguese] = createSignal(false);
+// "Em português" vira "In English" e "En español": a tradução da frase é o próprio filtro.
+const [mine, setMine] = createSignal(false);
 
 export function Servers() {
     const [force, setForce] = createSignal({ force: false });
@@ -231,7 +232,7 @@ export function Servers() {
     // Busca e idioma primeiro: a contagem de cada plataforma é o que o filtro dela vai mostrar.
     const found = createMemo(() =>
         (settled(view)?.servers ?? []).filter(
-            (s) => (!portuguese() || s.portuguese) && matches([s.name, s.description, ...s.tags])
+            (s) => (!mine() || s.languages.includes(lang())) && matches([s.name, s.description, ...s.tags])
         )
     );
     const list = createMemo(() => found().filter((s) => platform() === 'all' || s.platform === platform()));
@@ -246,7 +247,7 @@ export function Servers() {
     const filters = () =>
         [
             platform() === 'all' ? null : PLATFORMS[platform() as Server['platform']],
-            portuguese() ? t('Em português') : null
+            mine() ? t('Em português') : null
         ].filter(Boolean);
     const featured = () =>
         (settled(view)?.featured ?? []).filter((f) =>
@@ -329,12 +330,12 @@ export function Servers() {
                                 <div class="sticky -top-2 z-10 flex shrink-0 flex-col gap-2 bg-ground py-2">
                                     <div class="flex flex-wrap items-center justify-between gap-3">
                                         <Segmented items={segments()} active={platform()} onSelect={setPlatform} />
-                                        <label for="portuguese" class="flex cursor-pointer items-center gap-2 text-sm">
+                                        <label for="my-language" class="flex cursor-pointer items-center gap-2 text-sm">
                                             <Toggle
-                                                id="portuguese"
+                                                id="my-language"
                                                 label={t('Em português')}
-                                                checked={portuguese()}
-                                                onChange={setPortuguese}
+                                                checked={mine()}
+                                                onChange={setMine}
                                             />
                                             {t('Em português')}
                                         </label>

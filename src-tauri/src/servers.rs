@@ -23,7 +23,7 @@ pub struct Server {
     pub web: bool,
     /// `whitelist` or `password`; `None` is open or not said.
     pub access: Option<String>,
-    pub portuguese: bool,
+    pub languages: Vec<&'static str>,
     /// The id PortWatch gives the entry: it proves the key, which that list does not carry.
     #[serde(skip)]
     pub id: Option<String>,
@@ -58,12 +58,19 @@ fn tags(v: &Value) -> Vec<String> {
     list.filter_map(Value::as_str).map(|t| clean(t, 30)).filter(|t| !t.is_empty()).take(8).collect()
 }
 
-fn is_portuguese(v: &Value, name: &str, tags: &[String]) -> bool {
-    let langs = v.get("langs").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
-    langs.into_iter().any(|l| l.eq_ignore_ascii_case("pt") || l.to_ascii_lowercase().starts_with("pt-"))
-        || tags.iter().any(|t| ["br", "pt-br", "brasil", "brazil"].contains(&t.to_lowercase().as_str()))
-        || name.contains("\u{1F1E7}\u{1F1F7}")
-        || ["[BR]", "[PT-BR]"].iter().any(|b| name.to_uppercase().contains(b))
+/// The launcher's languages a server says it speaks: told by the list, by its tags or by its name.
+fn languages(v: &Value, name: &str, tags: &[String]) -> Vec<&'static str> {
+    let told: Vec<String> = v.get("langs").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_ascii_lowercase).collect();
+    let name = name.to_uppercase();
+    const SIGNS: [(&str, &[&str], &[&str]); 3] = [
+        ("pt", &["br", "pt-br", "brasil", "brazil"], &["[BR]", "[PT-BR]", "\u{1F1E7}\u{1F1F7}"]),
+        ("en", &["en", "eng", "english"], &["[EN]", "[ENG]"]),
+        ("es", &["es", "esp", "español", "espanol", "spanish", "latam"], &["[ES]", "[ESP]", "[LATAM]", "\u{1F1EA}\u{1F1F8}"]),
+    ];
+    let speaks = |(code, words, marks): &(&str, &[&str], &[&str])| {
+        told.iter().any(|l| l == code || l.starts_with(&format!("{code}-"))) || tags.iter().any(|t| words.contains(&t.to_lowercase().as_str())) || marks.iter().any(|m| name.contains(m))
+    };
+    SIGNS.iter().filter(|s| speaks(s)).map(|s| s.0).collect()
 }
 
 fn by_players(mut servers: Vec<Server>) -> Vec<Server> {
@@ -96,7 +103,7 @@ fn parse_server(v: &Value) -> Option<Server> {
         .unwrap_or(0);
     let tags = tags(v);
     Some(Server {
-        portuguese: is_portuguese(v, &name, &tags),
+        languages: languages(v, &name, &tags),
         platform: SIXM.into(),
         web: false,
         access: None,
@@ -137,7 +144,7 @@ fn parse_live_server(v: &Value) -> Option<Server> {
     let fingerprint = link.strip_prefix("mod sixm join ").and_then(|r| r.strip_prefix(&join)).map(str::trim).filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_hexdigit()));
     let tags = tags(v);
     Some(Server {
-        portuguese: is_portuguese(v, &name, &tags),
+        languages: languages(v, &name, &tags),
         platform: platform.into(),
         web,
         access: Some(text(v, "access", 20)).filter(|a| a == "whitelist" || a == "password"),
@@ -271,8 +278,8 @@ mod tests {
         assert_eq!(list.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Drogas", "UL", "[BR] Cidade", "A7"]);
         assert_eq!((list[0].join.as_str(), list[0].web, list[0].access.as_deref()), ("35.2.3.4:7788", false, Some("password")));
         assert_eq!((list[1].web, list[1].access.as_deref()), (true, Some("whitelist")));
-        assert_eq!((list[2].fingerprint.as_deref(), list[2].access.as_deref(), list[2].portuguese), (Some("ab12"), None, true));
-        assert!(!list[0].portuguese && list[3].fingerprint.is_none());
+        assert_eq!((list[2].fingerprint.as_deref(), list[2].access.as_deref(), &list[2].languages), (Some("ab12"), None, &vec!["pt"]));
+        assert!(list[0].languages.is_empty() && list[3].fingerprint.is_none());
         assert!(parse_live(b"[]").is_none());
     }
 
@@ -359,7 +366,7 @@ mod tests {
         for p in PLATFORMS {
             println!("{p}: {}", list.iter().filter(|s| s.platform == p).count());
         }
-        println!("em português: {}", list.iter().filter(|s| s.portuguese).count());
+        println!("em português: {}", list.iter().filter(|s| s.languages.contains(&"pt")).count());
         assert!(list.len() > 50);
         assert!(pin(list, &[sixbr()]).0[0].server.is_some());
     }

@@ -4,6 +4,7 @@ import { Glyph } from '@/components/Glyph';
 import { Note } from '@/components/Note';
 import { PageHeader } from '@/components/PageHeader';
 import { Placeholder } from '@/components/Placeholder';
+import { SectionTitle } from '@/components/SectionTitle';
 import { Segmented } from '@/components/Segmented';
 import { Tag } from '@/components/Tag';
 import alert from '@/icons/circle-alert.svg?raw';
@@ -13,11 +14,15 @@ import search from '@/icons/search-01.svg?raw';
 import ranking from '@/icons/trophy.svg?raw';
 import { estimateTitle } from '@/launcher/pages/HowItRuns';
 import {
+    busy as anyBusy,
     boot,
     catalog,
     following,
     installsHere,
     labOn,
+    launching,
+    openAndPlay,
+    playing,
     portName,
     refetchCatalog,
     setPage,
@@ -245,21 +250,41 @@ function RankRow(props: { row: Row; position: number; estimate?: Estimate }) {
     );
 }
 
-/** Ports installed on this PC, from our own settings: reachable even with the PortWatch offline. */
+/** Ports installed on this PC, from our own settings: one click to play, even with the PortWatch offline. */
 function Installed() {
-    const ids = () => Object.keys(installsHere());
+    const ids = () => {
+        const last = boot()?.settings.selected;
+        return Object.keys(installsHere()).sort((a, b) => Number(b === last) - Number(a === last));
+    };
     return (
         <Show when={ids().length}>
-            <div class="flex flex-wrap justify-center gap-2">
-                <span class="w-full text-center text-sm text-soft">{t('Instalados neste PC:')}</span>
-                <For each={ids()}>
-                    {(id) => (
-                        <Button kind="outline" onClick={() => setPage({ name: 'port', id })}>
-                            {portName(id)}
-                        </Button>
-                    )}
-                </For>
-            </div>
+            <section class="flex w-full shrink-0 flex-col gap-3">
+                <SectionTitle>{t('Seus ports')}</SectionTitle>
+                <div class="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-2">
+                    <For each={ids()}>
+                        {(id) => (
+                            <div class="flex items-center gap-3 rounded-field py-2 pr-2 pl-4 panel">
+                                <button
+                                    type="button"
+                                    class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-sm"
+                                    onClick={() => setPage({ name: 'port', id })}
+                                >
+                                    <span class="truncate font-semibold text-strong hover:underline">
+                                        {portName(id)}
+                                    </span>
+                                    <Tag tone="ok">{shownTag(installsHere()[id]?.tag ?? '')}</Tag>
+                                </button>
+                                <Button
+                                    disabled={anyBusy() || !!playing() || !!launching()}
+                                    onClick={() => openAndPlay(id)}
+                                >
+                                    {launching() === id ? t('Abrindo…') : t('Jogar')}
+                                </Button>
+                            </div>
+                        )}
+                    </For>
+                </div>
+            </section>
         </Show>
     );
 }
@@ -337,6 +362,9 @@ export function Ranking() {
                                         date: day(new Date(view().saved * 1000).toISOString())
                                     })}
                                 </Note>
+                            </Show>
+                            <Show when={filter() === 'all'}>
+                                <Installed />
                             </Show>
                             <Show when={filter() === 'all' && rows().length >= 3}>
                                 <Podium rows={rows().slice(0, 3)} />

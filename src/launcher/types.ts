@@ -370,7 +370,7 @@ export interface Server {
     /** `join` é uma página para abrir no navegador, não um endereço. */
     web: boolean;
     access: 'whitelist' | 'password' | null;
-    portuguese: boolean;
+    languages: Lang[];
 }
 
 export interface PinnedServer {
