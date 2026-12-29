@@ -4,6 +4,8 @@ Launcher para Windows que junta num lugar só os ports e mods da comunidade: ran
 
 [English](#english) · Interface em português, inglês e espanhol.
 
+![Ranking do launcher, com a interface em inglês](portwatch/1-ranking.png)
+
 ## Baixar
 
 [Instalador da última versão](../../releases/latest) (Windows 10 e 11). Quem prefere não instalar pode baixar o zip **portátil** na mesma página. O launcher instalado se atualiza sozinho. O instalador não tem assinatura paga da Microsoft, então o Windows pode mostrar um aviso na primeira vez.
