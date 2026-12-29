@@ -1,0 +1,3 @@
+data/*.json text eol=lf
+*.minisig binary
+src-tauri/tests/fixtures/manifest-antigo.json text eol=lf

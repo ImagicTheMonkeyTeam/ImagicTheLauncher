@@ -1,0 +1,164 @@
+@import "tailwindcss";
+
+@theme {
+    --color-ground: #150f1e;
+    --color-panel: #1d1529;
+    --color-lift: #291e39;
+    --color-line: #372a4a;
+    --color-edge: #5a4672;
+    --color-ink: #ebe4f0;
+    --color-strong: #fdf9ff;
+    --color-soft: #b3a5c2;
+    --color-flame: #ff7566;
+    --color-flame-lit: #ff9484;
+    --color-flame-ink: #22060f;
+    --color-ok: #55d6a4;
+    --color-bad: #ff948b;
+    --color-warn: #f2c25c;
+    --color-second: #d3cadd;
+    --color-third: #d6955f;
+    /* Pôr do sol: laranja, coral, rosa e violeta, nesta ordem. */
+    --image-dusk: linear-gradient(100deg, #ff9a5a, #ff6f6b 38%, #f9629f 68%, #c06be6);
+
+    --font-sans: "Archivo Variable", ui-sans-serif, system-ui, sans-serif;
+    --text-caption: 0.75rem;
+    --radius-tag: 0.25rem;
+    --radius-field: 0.5rem;
+    --radius-card: 0.75rem;
+    --spacing-gutter: 2rem;
+    --spacing-bar: 3.75rem;
+
+    --animate-appear: appear 160ms ease-out;
+    --animate-rise: rise 200ms ease-out;
+
+    @keyframes appear {
+        from {
+            opacity: 0;
+        }
+    }
+
+    @keyframes rise {
+        from {
+            opacity: 0;
+            translate: 0 0.375rem;
+        }
+    }
+}
+
+@layer base {
+    /* A interface escala com a janela, sem passar destes limites. */
+    html {
+        font-size: clamp(13px, min(calc(16 * 100vh / 860), calc(16 * 100vw / 1360)), 18px);
+    }
+
+    html,
+    body,
+    #root {
+        height: 100%;
+        overflow: hidden;
+    }
+
+    body {
+        background: var(--color-ground);
+        color: var(--color-ink);
+        -webkit-font-smoothing: antialiased;
+        /* Janela de aplicativo: nada se seleciona nem se arrasta como página. */
+        user-select: none;
+    }
+
+    img,
+    a {
+        -webkit-user-drag: none;
+        pointer-events: none;
+    }
+
+    :focus-visible {
+        outline: 2px solid var(--color-flame);
+        outline-offset: 2px;
+    }
+
+    ::-webkit-scrollbar {
+        width: 0;
+        height: 0;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        /* biome-ignore-start lint/complexity/noImportantStyles: precisa vencer as utilitárias de animação */
+        *,
+        *::before,
+        *::after {
+            animation-duration: 1ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: 1ms !important;
+            /* biome-ignore-end lint/complexity/noImportantStyles: fim */
+        }
+    }
+}
+
+@utility panel {
+    background-color: var(--color-panel);
+    border: 1px solid var(--color-line);
+}
+
+@utility link {
+    cursor: pointer;
+    color: var(--color-ink);
+    text-decoration: underline;
+    text-decoration-color: var(--color-edge);
+    text-underline-offset: 3px;
+    &:hover {
+        text-decoration-color: var(--color-flame);
+    }
+}
+
+/* Bloco clicável: clareia um degrau no hover. */
+@utility pressable {
+    cursor: pointer;
+    transition:
+        background-color 120ms,
+        border-color 120ms;
+    &:hover:not(:disabled) {
+        background-color: var(--color-lift);
+        border-color: var(--color-edge);
+    }
+}
+
+/* Texto cru: caminhos, comandos e logs. */
+@utility well {
+    background-color: var(--color-ground);
+    border: 1px solid var(--color-line);
+}
+
+@utility heading {
+    color: var(--color-strong);
+    font-stretch: 112%;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+}
+
+@utility masthead {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 1rem;
+    height: calc(var(--spacing-gutter) + var(--spacing-bar) + 1rem);
+    padding-top: var(--spacing-gutter);
+    padding-bottom: 1rem;
+    position: relative;
+    /* Fio do pôr do sol com a largura da janela: o da página começa onde a barra lateral (15rem) termina. */
+    &::after {
+        content: "";
+        position: absolute;
+        inset: auto 0 0;
+        height: 1px;
+        background: var(--image-dusk) var(--line-from, 0) 0 / 100vw 100%;
+    }
+}
+
+@utility dusk {
+    background-image: var(--image-dusk);
+}
+
+@utility fade-tail {
+    mask-image: linear-gradient(to top, transparent, #000 2.5rem);
+}

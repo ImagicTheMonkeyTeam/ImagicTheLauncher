@@ -1,0 +1,29 @@
+{
+    "name": "imagicthelauncher",
+    "private": true,
+    "license": "GPL-3.0-only",
+    "version": "0.4.0",
+    "type": "module",
+    "scripts": {
+        "dev": "vite",
+        "build": "biome check --write . && tsc && vite build",
+        "format": "biome check --write .",
+        "tauri": "tauri"
+    },
+    "dependencies": {
+        "@fontsource-variable/archivo": "^6.0.1",
+        "@tauri-apps/api": "^2.13.0",
+        "@tauri-apps/plugin-dialog": "^2.9.0",
+        "@tauri-apps/plugin-opener": "^2.7.3",
+        "solid-js": "^1.9.17"
+    },
+    "devDependencies": {
+        "@biomejs/biome": "^2.6.2",
+        "@tailwindcss/vite": "^4.3.5",
+        "@tauri-apps/cli": "^2.13.1",
+        "tailwindcss": "^4.3.5",
+        "typescript": "^7.1.2",
+        "vite": "^8.4.4",
+        "vite-plugin-solid": "^2.11.17"
+    }
+}

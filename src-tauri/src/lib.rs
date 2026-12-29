@@ -1,0 +1,2003 @@
+mod cache;
+mod config;
+mod crash;
+mod discord;
+mod forge;
+mod game;
+mod github;
+mod install;
+mod lab;
+mod launch;
+mod manifest;
+mod mods;
+mod news;
+mod portwatch;
+mod recommend;
+mod resolve;
+mod runtimes;
+mod saves;
+mod servers;
+mod sessions;
+mod settings;
+mod sixm;
+mod support;
+mod system;
+mod tracker;
+
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use manifest::Manifest;
+use portwatch::Vendor;
+use resolve::Resolution;
+use settings::{Install, ModInstall, Settings};
+
+struct App {
+    settings: Mutex<Settings>,
+    settings_path: PathBuf,
+    cache_dir: PathBuf,
+    http: reqwest::Client,
+    gh: github::GitHub,
+    manifest: Mutex<(Manifest, &'static str)>,
+    child: Mutex<Option<Running>>,
+    last_exit: Mutex<Option<(String, Option<i32>)>>,
+    last_session: Mutex<Option<sessions::Session>>,
+    busy: Mutex<Option<String>>,
+    /// "Cancelar" do download de um port.
+    cancel: tokio::sync::Notify,
+    /// The 6M opened by this launcher, with whatever it opened.
+    sixm: Mutex<Option<launch::Job>>,
+    system: system::System,
+    discord: std::sync::Arc<Mutex<Option<std::fs::File>>>,
+}
+
+type Res<T> = Result<T, String>;
+
+/// The port session the launcher opened. It lasts while any process in the job lives, so a port
+/// that opens the game and exits (its own launcher) still counts as playing.
+struct Running {
+    id: String,
+    child: std::process::Child,
+    job: Option<launch::Job>,
+    code: Option<i32>,
+    stopped: bool,
+    tag: String,
+    started: u64,
+    /// Mods folder moved aside for "play without mods"; put back when the session ends.
+    parked: Option<PathBuf>,
+}
+
+fn sessions_path() -> PathBuf {
+    config::data_dir().join("sessoes.json")
+}
+
+fn portwatch_error(e: cache::FetchError) -> String {
+    match e {
+        cache::FetchError::Offline => "Sem conexão com o PortWatch e nenhum dado guardado.".into(),
+        cache::FetchError::Invalid => "O PortWatch respondeu num formato que não conhecemos.".into(),
+    }
+}
+
+impl App {
+    fn settings(&self) -> Settings {
+        self.settings.lock().unwrap().clone()
+    }
+
+    // Grava no disco (o antivírus pode segurar o arquivo): todo comando que chama isto é `async`, fora da thread da janela.
+    fn update(&self, change: impl FnOnce(&mut Settings)) -> Res<()> {
+        let mut s = self.settings.lock().unwrap();
+        change(&mut s);
+        s.save(&self.settings_path)
+    }
+
+    fn vendor(&self) -> Vendor {
+        self.settings().vendor.or(self.system.vendor).unwrap_or(Vendor::Unknown)
+    }
+
+    fn manifest(&self) -> Manifest {
+        self.manifest.lock().unwrap().0.clone()
+    }
+
+    fn port(&self, id: &str) -> Res<manifest::Port> {
+        let manifest = self.manifest();
+        if let Some(b) = manifest.blocked(id) {
+            return Err(format!("Este port foi retirado do launcher. {}", b.reason));
+        }
+        if id == sixm::ID {
+            return Ok(sixm::port());
+        }
+        manifest.port(id).cloned().ok_or_else(|| "Port não encontrado na nossa lista.".into())
+    }
+
+    fn game_dir(&self) -> Res<PathBuf> {
+        self.settings().game_dir.map(PathBuf::from).ok_or_else(|| "Escolha a pasta do jogo primeiro.".into())
+    }
+
+    fn presence(&self, game: Option<String>) {
+        if !self.settings().discord.unwrap_or(true) || config::DISCORD_CLIENT_ID.is_empty() {
+            return;
+        }
+        let slot = self.discord.clone();
+        std::thread::spawn(move || discord::show(&slot, discord::open, config::DISCORD_CLIENT_ID, game.as_deref(), config::now()));
+    }
+
+    fn refresh_presence(&self) {
+        self.presence(self.playing().and_then(|id| self.port(&id).ok()).map(|p| p.name));
+    }
+
+    fn playing(&self) -> Option<String> {
+        let mut slot = self.child.lock().unwrap();
+        let r = slot.as_mut()?;
+        match r.child.try_wait() {
+            Ok(None) => return Some(r.id.clone()),
+            Ok(Some(status)) => {
+                r.code.get_or_insert(status.code().unwrap_or(0));
+            }
+            Err(_) => {}
+        }
+        if r.job.as_ref().is_some_and(|j| j.active() > 0) {
+            return Some(r.id.clone());
+        }
+        let ended = slot.take()?;
+        if let Some(dir) = &ended.parked {
+            let _ = mods::unpark(dir);
+        }
+        let session = sessions::Session {
+            port: ended.id.clone(),
+            tag: ended.tag.clone(),
+            start: ended.started,
+            seconds: config::now().saturating_sub(ended.started),
+            code: ended.code,
+            stopped: ended.stopped,
+            crashed: sessions::crashed(ended.code, ended.stopped),
+            fps: sessions::fps_from_log(&read_from(&log_path(&ended.id), u64::MAX, 8 << 20).0),
+            no_mods: ended.parked.is_some(),
+        };
+        let _ = sessions::add(&sessions_path(), session.clone());
+        *self.last_session.lock().unwrap() = Some(session);
+        if !ended.stopped {
+            *self.last_exit.lock().unwrap() = Some((ended.id, ended.code));
+        }
+        self.presence(None);
+        None
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Boot {
+    version: String,
+    settings: Settings,
+    system: system::System,
+    vendor: Vendor,
+    public_repo: bool,
+    whats_new: Vec<news::Section>,
+    playing: Option<String>,
+    discord_ready: bool,
+    game: Option<game::Copy>,
+}
+
+// Async: it touches the game folder, which can be a slow or disconnected drive.
+#[tauri::command(async)]
+fn boot(app: State<App>) -> Boot {
+    let s = app.settings();
+    if let Some(dir) = s.game_dir.as_deref() {
+        if !game::is_game_dir(Path::new(dir)) {
+            let fixed = game::choose(Path::new(dir)).dir;
+            let _ = app.update(|s| s.game_dir = fixed.or(s.game_dir.take()));
+        }
+    }
+    // A launcher closed during a "play without mods" session left the mods aside: put them back.
+    // One closed in the middle of an install left `<port>.new` (marked as ours): it goes.
+    if let (None, Some(dir)) = (app.playing(), app.settings().game_dir) {
+        for p in app.manifest().ports.iter().filter(|p| p.mods_dir.is_some()) {
+            let _ = mods::unpark(&Path::new(&dir).join(&p.subdir).join(p.mods_dir.as_deref().unwrap_or_default().replace('/', "\\")));
+        }
+        for subdir in app.manifest().ports.iter().map(|p| p.subdir.clone()).chain([sixm::SUBDIR.to_string()]) {
+            install::clean_staged(&Path::new(&dir).join(subdir));
+        }
+    }
+    let seen = s.last_seen_version.clone();
+    let whats_new = news::changelog(config::CHANGELOG)
+        .into_iter()
+        .filter(|sec| seen.as_deref().is_some_and(|v| news::newer(&sec.version, v)) && !news::newer(&sec.version, config::VERSION))
+        .collect();
+    app.refresh_presence();
+    Boot {
+        version: config::VERSION.into(),
+        settings: app.settings(),
+        system: app.system.clone(),
+        vendor: app.vendor(),
+        public_repo: config::public_repo_ready(),
+        whats_new,
+        playing: app.playing(),
+        discord_ready: !config::DISCORD_CLIENT_ID.is_empty(),
+        game: app.settings().game_dir.and_then(|d| game::copy_info(Path::new(&d))),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Row {
+    #[serde(flatten)]
+    build: portwatch::Build,
+    fps_mine: Option<f64>,
+    fits: bool,
+    /// Why it is out of "Para o meu PC", or why it only just fits.
+    fit_note: Option<String>,
+    installable: bool,
+    installed: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogView {
+    updated: String,
+    testers: u64,
+    reports: u64,
+    saved: u64,
+    stale: bool,
+    rows: Vec<Row>,
+}
+
+#[tauri::command]
+async fn catalog(app: State<'_, App>, force: bool) -> Res<CatalogView> {
+    let (catalog, fetched) = app.community(force).await?;
+    let manifest = app.manifest();
+    let s = app.settings();
+    let vendor = app.vendor();
+    let rows = catalog
+        .builds
+        .into_iter()
+        .filter(|b| manifest.blocked(&b.id).is_none())
+        .map(|b| {
+            let (fits, fit_note) = b.fit_note(vendor, app.system.vram_gb, app.system.ram_gb);
+            (b, fits, fit_note)
+        })
+        .map(|(b, fits, fit_note)| Row {
+            fps_mine: b.fps_for(vendor),
+            fits,
+            fit_note,
+            installable: manifest.port(&b.id).is_some(),
+            installed: s.install(&b.id).map(|i| i.tag.clone()),
+            build: b,
+        })
+        .collect();
+    Ok(CatalogView {
+        updated: catalog.updated,
+        testers: catalog.testers,
+        reports: catalog.reports,
+        saved: fetched.saved,
+        stale: fetched.stale,
+        rows,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestView {
+    source: &'static str,
+    ports: Vec<manifest::Port>,
+    removed_notice: Option<String>,
+    lab: bool,
+}
+
+#[tauri::command]
+async fn manifest_load(app: State<'_, App>, force: bool) -> Res<ManifestView> {
+    if let Some(url) = config::data_url("manifest.json") {
+        let signed = cache::fetch_signed(&app.http, &app.cache_dir, &url, 30 * 60, force, Manifest::embedded().revision, |b| Manifest::parse(b).is_some()).await;
+        if signed.refused {
+            log_line("launcher.log", "manifest.json publicado sem assinatura válida: ficou a cópia guardada ou a embutida");
+        }
+        if let Some((m, stale)) = signed.got.and_then(|g| Some((Manifest::parse(&g.body)?, g.stale))) {
+            let (m, used) = m.over(Manifest::embedded());
+            *app.manifest.lock().unwrap() = (m, if !used { "embutido" } else if stale { "cache" } else { "remoto" });
+        }
+    }
+    let (manifest, source) = app.manifest.lock().unwrap().clone();
+    let s = app.settings();
+    let removed_notice = s
+        .selected
+        .as_deref()
+        .and_then(|id| manifest.blocked(id).map(|b| (id, b)))
+        .map(|(id, b)| format!("O port {id} foi retirado do launcher. {} Os arquivos instalados continuam na sua pasta.", b.reason));
+    Ok(ManifestView { source, lab: manifest.lab, ports: manifest.ports, removed_notice })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PortView {
+    port: manifest::Port,
+    resolution: Resolution,
+    install: Option<Install>,
+    installed_present: bool,
+    pinned: Option<String>,
+    runtimes: Vec<runtimes::Status>,
+    has_vendor_variants: bool,
+    /// Tag of the version kept on disk by the last update; "voltar" needs no download.
+    rollback: Option<String>,
+}
+
+#[tauri::command]
+async fn port_view(app: State<'_, App>, id: String) -> Res<PortView> {
+    let port = app.port(&id)?;
+    let s = app.settings();
+    let pinned = s.pinned.get(&id).cloned();
+    let resolution = resolve::resolve(&app.gh, &port, app.vendor(), pinned.as_deref()).await;
+    let install = s.install(&id).cloned();
+    let game = s.game_dir.as_deref().map(PathBuf::from);
+    let installed_present = match (&install, &game) {
+        (Some(i), Some(g)) => g.join(&i.exe).is_file(),
+        _ => false,
+    };
+    let rollback = match (&install, &game) {
+        (Some(i), Some(g)) if installed_present => local_previous(g, &port, i),
+        _ => None,
+    };
+    let game = game.filter(|_| installed_present);
+    Ok(PortView {
+        rollback,
+        runtimes: runtimes::status(&port, &app.manifest().runtimes, app.vendor(), game.as_deref()),
+        has_vendor_variants: port.has_vendor_variants(),
+        port,
+        resolution,
+        install,
+        installed_present,
+        pinned,
+    })
+}
+
+#[tauri::command]
+async fn port_versions(app: State<'_, App>, id: String) -> Res<Vec<resolve::VersionItem>> {
+    let port = app.port(&id)?;
+    resolve::versions(&app.gh, &port, app.vendor()).await.map_err(|r| match r {
+        Resolution::Unavailable { reason, .. } => reason,
+        Resolution::Offline { .. } => "Sem conexão com o GitHub.".into(),
+        _ => "Ainda não tem versão publicada.".into(),
+    })
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Progress {
+    id: String,
+    phase: &'static str,
+    done: u64,
+    total: Option<u64>,
+}
+
+struct BusyGuard<'a>(&'a Mutex<Option<String>>);
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = None;
+    }
+}
+
+impl App {
+    /// One action at a time (play, install, go back, mods, runtimes, restore, launcher update), and
+    /// none while a port runs. The slot is taken before any await, so two actions cannot both pass.
+    fn claim(&self, doing: String, closed_first: &str) -> Res<BusyGuard<'_>> {
+        let mut busy = self.busy.lock().unwrap();
+        if let Some(now) = busy.as_deref() {
+            return Err(format!("Espere terminar: {now}."));
+        }
+        if let Some(running) = self.playing() {
+            return Err(if closed_first.is_empty() { format!("O {} já está aberto.", self.port(&running).map(|p| p.name).unwrap_or(running)) } else { closed_first.into() });
+        }
+        *busy = Some(doing);
+        Ok(BusyGuard(&self.busy))
+    }
+}
+
+#[tauri::command]
+async fn port_install(handle: AppHandle, app: State<'_, App>, id: String, tag: Option<String>, repair: Option<bool>) -> Res<Install> {
+    let port = app.port(&id)?;
+    let game_dir = app.game_dir()?;
+    // A repair downloads the installed version again and leaves the pin as it is.
+    let repair = repair == Some(true);
+    let tag = match repair {
+        true => Some(app.settings().install(&id).ok_or("Instale o port primeiro.")?.tag.clone()),
+        false => tag,
+    };
+    let _guard = app.claim(format!("a instalação do {}", port.name), "Feche o jogo antes de instalar ou atualizar.")?;
+    // Armado já aqui: o "Cancelar" aparece desde o clique, e um aviso dado enquanto a versão ainda é lida se perderia.
+    let cancelled = app.cancel.notified();
+    tokio::pin!(cancelled);
+    cancelled.as_mut().enable();
+    // 6M is not on GitHub: its official site only serves the latest build.
+    let official = id == sixm::ID;
+    let resolution = match official {
+        true => {
+            let picked = sixm::pick(&sixm::client(), sixm::SITE).await?;
+            let installed = app.settings().install(sixm::ID).map(|i| i.tag.clone());
+            sixm::not_older(installed.as_deref(), sixm::build_of(&picked.tag).unwrap_or(0))?;
+            Resolution::Ready(Box::new(picked))
+        }
+        false => resolve::resolve(&app.gh, &port, app.vendor(), tag.as_deref()).await,
+    };
+    let picked = match resolution {
+        Resolution::Ready(p) => p,
+        Resolution::Unavailable { reason, .. } => return Err(reason),
+        Resolution::NoAsset { message } => return Err(message),
+        Resolution::NoRelease => return Err("Este port ainda não tem versão publicada.".into()),
+        Resolution::Offline { .. } => return Err("Não foi possível conectar ao GitHub. Verifique sua internet.".into()),
+    };
+    install::writable(&game_dir)?;
+    let emit = |phase, done, total| {
+        let _ = handle.emit("install-progress", Progress { id: id.clone(), phase, done, total });
+    };
+    let downloads = install::downloads_dir();
+    let file = downloads.join(install::download_name(&id, &picked.tag, &picked.asset.name));
+    let fetched = async {
+        let client = if official { sixm::download_client() } else { install::download_client() };
+        install::download(&client, &picked.asset.url, &file, picked.asset.size, |d, t| emit("baixando", d, t)).await?;
+        emit("conferindo", 0, None);
+        let (size, sha, check_file) = (picked.asset.size, picked.asset.sha256.clone(), file.clone());
+        tokio::task::spawn_blocking(move || install::verify(&check_file, size, sha.as_deref())).await.map_err(|e| e.to_string())?
+    };
+    let fetched = tokio::select! {
+        done = fetched => done,
+        _ = cancelled => Err("Download cancelado. Na próxima vez ele continua de onde parou.".to_string()),
+    };
+    if let Err(e) = fetched {
+        // The author changed or removed the file on the same tag: read the release list again next time.
+        if !official && install::source_changed(&e) {
+            resolve::forget(&app.gh, &port, tag.as_deref());
+        }
+        return Err(e);
+    }
+    emit("instalando", 0, None);
+    let installed = port_place(&app, &port, &id, &game_dir, &picked, &file, repair).await;
+    if installed.as_ref().is_err_and(|e| install::bad_download(e)) {
+        // A bad package (or a full disk) goes; held files (port open, antivirus) keep it for the retry.
+        let _ = std::fs::remove_file(&file);
+    }
+    let record = installed?;
+    app.update(|s| {
+        s.record(&id, record.clone());
+        match (&tag, repair) {
+            (_, true) => None,
+            (Some(t), _) => s.pinned.insert(id.clone(), t.clone()),
+            (None, _) => s.pinned.remove(&id),
+        };
+    })?;
+    emit("pronto", 0, None);
+    Ok(record)
+}
+
+async fn port_place(app: &App, port: &manifest::Port, id: &str, game_dir: &Path, picked: &resolve::Picked, file: &Path, repair: bool) -> Res<Install> {
+    let (id, game_dir, port, file) = (id.to_string(), game_dir.to_path_buf(), port.clone(), file.to_path_buf());
+    let dest = game_dir.join(&port.subdir);
+    let current = app.settings().install(&id).cloned().filter(|i| repair || game_dir.join(&i.exe).is_file());
+    // Reinstalling the installed version is a repair: the version kept for "voltar" stays as it is.
+    let keep_old = !repair && current.as_ref().is_none_or(|c| c.tag != picked.tag);
+    if current.is_some() {
+        let (app_dir, port2) = (game_dir.clone(), port.clone());
+        let keep = app.backup_keep();
+        tokio::task::spawn_blocking(move || match saves_dir(&app_dir, &port2) {
+            Some(dir) => saves::backup(&dir, &backups_dir(&port2.id), "atualizar", false, config::now(), keep).map(drop),
+            None => Ok(()),
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    }
+    let (asset_name, exe_names, clean_dirs, keep_dirs) = (picked.asset.name.clone(), port.exe.clone(), port.clean_dirs.clone(), keep_dirs(&port));
+    let src = file.clone();
+    let exe_rel = tokio::task::spawn_blocking(move || {
+        if !asset_name.to_ascii_lowercase().ends_with(".zip") {
+            install::place_exe(&src, &dest, exe_names.first().map(String::as_str).unwrap_or(&asset_name), keep_old)
+        } else {
+            install::install_zip(&src, &dest, &exe_names, &clean_dirs, &keep_dirs, keep_old)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let exe = Path::new(&port.subdir).join(exe_rel.replace('/', "\\")).to_string_lossy().into_owned();
+    let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+    let _ = std::fs::remove_file(&file);
+    let previous = current.as_ref().map(|i| i.tag.clone()).filter(|t| *t != picked.tag);
+    let before = match (&current, keep_old) {
+        (Some(c), false) => c.before.clone(),
+        (Some(c), true) => Some(Box::new(Install { before: None, ..c.clone() })),
+        _ => None,
+    };
+    Ok(Install {
+        tag: picked.tag.clone(),
+        exe_sha256: install::sha256_file(&game_dir.join(&exe)).ok(),
+        exe,
+        asset: picked.asset.name.clone(),
+        size,
+        sha256: picked.asset.sha256.clone(),
+        variant: picked.variant.clone(),
+        previous: previous.or_else(|| current.as_ref().and_then(|i| i.previous.clone())),
+        installed_at: config::now(),
+        before,
+    })
+}
+
+fn keep_dirs(port: &manifest::Port) -> Vec<String> {
+    let in_port = port.saves.iter().filter_map(|t| t.strip_prefix("{portDir}")).map(|r| r.trim_start_matches(['\\', '/']).to_string());
+    port.mods_dir.iter().cloned().chain(in_port).filter(|d| !d.is_empty()).collect()
+}
+
+fn saves_dir(game_dir: &Path, port: &manifest::Port) -> Option<PathBuf> {
+    saves::resolve(&port.saves, &game_dir.join(&port.subdir), |v| std::env::var(v).ok())
+}
+
+fn backups_dir(id: &str) -> PathBuf {
+    config::data_dir().join("backups").join(id)
+}
+
+impl App {
+    fn backup_keep(&self) -> usize {
+        self.settings().backup_keep.unwrap_or(10) as usize
+    }
+
+    /// Automatic backup before playing or updating; ports whose save folder we do not know are skipped.
+    fn auto_backup(&self, game_dir: &Path, port: &manifest::Port, reason: &str) -> Res<()> {
+        match saves_dir(game_dir, port) {
+            Some(dir) => saves::backup(&dir, &backups_dir(&port.id), reason, false, config::now(), self.backup_keep()).map(drop),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The exe file name when the port is a single exe (kept as `.bak`), `None` for a zip (kept as `<port>.old`).
+fn exe_only(install: &Install) -> Option<String> {
+    (!install.asset.to_ascii_lowercase().ends_with(".zip")).then(|| Path::new(&install.exe).file_name().map(|n| n.to_string_lossy().into_owned())).flatten()
+}
+
+fn local_previous(game_dir: &Path, port: &manifest::Port, install: &Install) -> Option<String> {
+    let before = install.before.as_ref()?;
+    install::has_previous(&game_dir.join(&port.subdir), exe_only(install).as_deref()).then(|| before.tag.clone())
+}
+
+/// Stops the port download in progress; the `.part` stays, so the next try goes on from where it was.
+#[tauri::command]
+fn install_cancel(app: State<App>) {
+    app.cancel.notify_waiters();
+}
+
+/// Goes back to the version the last update kept on disk, without downloading, and pins it.
+#[tauri::command]
+async fn port_rollback(app: State<'_, App>, id: String) -> Res<Install> {
+    let port = app.port(&id)?;
+    let game_dir = app.game_dir()?;
+    let _guard = app.claim(format!("a volta de versão do {}", port.name), "Feche o jogo antes de voltar de versão.")?;
+    let current = app.settings().install(&id).cloned().ok_or("Instale o port primeiro.")?;
+    let before = local_previous(&game_dir, &port, &current).and(current.before.clone()).ok_or("A versão anterior não está mais no PC. Use Versões.")?;
+    app.auto_backup(&game_dir, &port, "atualizar")?;
+    let dest = game_dir.join(&port.subdir);
+    let (clean_dirs, keep, exe) = (port.clean_dirs.clone(), keep_dirs(&port), exe_only(&current));
+    let exe_rel = Path::new(&current.exe).strip_prefix(&port.subdir).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    tokio::task::spawn_blocking(move || match exe {
+        Some(name) => install::rollback_exe(&dest, &name),
+        None => install::rollback_dir(&dest, &clean_dirs, &keep, &exe_rel),
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    // The version left behind is the one "voltar" goes back to next.
+    let record = Install { previous: Some(current.tag.clone()), before: Some(Box::new(Install { before: None, ..current })), ..*before };
+    app.update(|s| {
+        s.record(&id, record.clone());
+        s.pinned.insert(id.clone(), record.tag.clone());
+    })?;
+    Ok(record)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Uninstall {
+    dir: String,
+    /// Saves found inside the port folder: backed up before it goes.
+    saves_inside: bool,
+}
+
+/// Deletes an installed port: its folder and the versions kept beside it. Saves inside the folder
+/// are backed up first; saves outside it and every backup stay. `dry`: only the checks and the plan.
+#[tauri::command]
+async fn port_uninstall(app: State<'_, App>, id: String, dry: bool) -> Res<Uninstall> {
+    let port = app.port(&id)?;
+    let game_dir = app.game_dir()?;
+    let _guard = app.claim(format!("a desinstalação do {}", port.name), "Feche o jogo antes de desinstalar.")?;
+    let install = app.settings().install(&id).cloned().ok_or("Este port não está instalado nesta pasta do jogo.")?;
+    let ours = [config::data_dir(), app.cache_dir.clone(), install::downloads_dir()];
+    let target = install::uninstall_target(&game_dir, &port.subdir, &install.exe, &ours)?;
+    let saves: Vec<PathBuf> = port
+        .saves
+        .iter()
+        .filter_map(|t| saves::resolve(std::slice::from_ref(t), &target, |v| std::env::var(v).ok()))
+        .filter(|d| d.is_dir() && std::fs::canonicalize(d).is_ok_and(|c| c.starts_with(&target)))
+        .collect();
+    let plan = Uninstall { dir: game_dir.join(&port.subdir).to_string_lossy().into_owned(), saves_inside: !saves.is_empty() };
+    if dry {
+        return Ok(plan);
+    }
+    let keep = app.backup_keep();
+    tokio::task::spawn_blocking(move || {
+        for dir in &saves {
+            // Always written: skipped as unchanged, the only copy would be an automatic backup that rotates out.
+            saves::backup(dir, &backups_dir(&id), "desinstalar", true, config::now(), keep)?;
+        }
+        install::remove_port(&target)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    app.update(|s| s.forget_install(&port.id))?;
+    Ok(plan)
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeProgress {
+    id: String,
+    name: String,
+    done: u64,
+    total: Option<u64>,
+    line: Option<String>,
+    /// This item is in place (its SHA-256 checked): the screen marks it installed right away.
+    finished: bool,
+}
+
+/// Installs the missing runtimes of a port (or just `name`), following only the manifest's fixed recipe.
+/// Every line goes to `logs\runtimes-<port>.log` and to the UI.
+#[tauri::command]
+async fn runtimes_install(handle: AppHandle, app: State<'_, App>, id: String, name: Option<String>) -> Res<Vec<runtimes::Status>> {
+    let port = app.port(&id)?;
+    let game_dir = app.game_dir()?;
+    let installed = app.settings().install(&id).is_some_and(|i| game_dir.join(&i.exe).is_file());
+    if !installed {
+        return Err("Instale o port antes dos runtimes.".into());
+    }
+    let _guard = app.claim(format!("a instalação dos runtimes do {}", port.name), "Feche o jogo antes de instalar os runtimes.")?;
+    let manifest = app.manifest();
+    let vendor = app.vendor();
+    let missing: Vec<String> = runtimes::status(&port, &manifest.runtimes, vendor, Some(&game_dir))
+        .into_iter()
+        .filter(|s| s.auto && s.applies && s.present == Some(false) && name.as_ref().is_none_or(|n| *n == s.name))
+        .map(|s| s.name)
+        .collect();
+    let log_path = config::data_dir().join("logs").join(format!("runtimes-{id}.log"));
+    let _ = std::fs::create_dir_all(config::data_dir().join("logs"));
+    let log = std::sync::Arc::new(Mutex::new(std::fs::File::create(&log_path).ok()));
+    let say = |item: &str, line: &str| {
+        if let Some(f) = log.lock().unwrap().as_mut() {
+            use std::io::Write;
+            let _ = writeln!(f, "[{item}] {line}");
+        }
+        let _ = handle.emit("runtime-progress", RuntimeProgress { id: id.clone(), name: item.into(), done: 0, total: None, line: Some(line.into()), finished: false });
+    };
+    let fail = |item: &str, e: String| {
+        say(item, &e);
+        format!("{e} Log: {}", log_path.display())
+    };
+    let client = install::download_client();
+    let dir = runtimes::runtime_dir(&port, &game_dir);
+    for (item, def) in runtimes::wanted(&port, &manifest.runtimes, vendor).into_iter().filter(|(n, _)| missing.iter().any(|m| m == n)) {
+        let Some(dir) = dir.as_ref() else { break };
+        say(item, &format!("Baixando {} de {} (fonte oficial)", def.label, def.source().unwrap_or("?")));
+        let emit = |done, total| {
+            let _ = handle.emit("runtime-progress", RuntimeProgress { id: id.clone(), name: item.into(), done, total, line: None, finished: false });
+        };
+        runtimes::install(&client, &install::downloads_dir(), item, def, dir, emit).await.map_err(|e| fail(item, e))?;
+        say(item, &format!("SHA-256 conferido e gravado em {}", dir.join(&def.folder).display()));
+        let _ = handle.emit("runtime-progress", RuntimeProgress { id: id.clone(), name: item.into(), done: 0, total: None, line: None, finished: true });
+    }
+    for w in port.winget.iter().filter(|w| missing.contains(&w.id)) {
+        say(&w.id, &format!("winget {}", runtimes::winget_args(&w.id).join(" ")));
+        say(&w.id, "Aprove o pedido de permissão do Windows (ele pode estar piscando na barra de tarefas).");
+        let (w2, handle2, log2, id2) = (w.clone(), handle.clone(), log.clone(), id.clone());
+        tokio::task::spawn_blocking(move || {
+            runtimes::install_winget(&w2, |args, on| runtimes::run_hidden("winget", args, Duration::from_secs(10 * 60), on), &mut |line| {
+                if let Some(f) = log2.lock().unwrap().as_mut() {
+                    use std::io::Write;
+                    let _ = writeln!(f, "[{}] {line}", w2.id);
+                }
+                let _ = handle2.emit("runtime-progress", RuntimeProgress { id: id2.clone(), name: w2.id.clone(), done: 0, total: None, line: Some(line.into()), finished: false });
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| fail(&w.id, e))?;
+        say(&w.id, "Instalado pelo winget (o winget confere o hash do instalador da Microsoft)");
+        let _ = handle.emit("runtime-progress", RuntimeProgress { id: id.clone(), name: w.id.clone(), done: 0, total: None, line: None, finished: true });
+    }
+    Ok(runtimes::status(&port, &manifest.runtimes, vendor, Some(&game_dir)))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModPort {
+    id: String,
+    name: String,
+    /// The catalog mods this port can load (Yotikz: only .dll); the others are not offered for it.
+    fits: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModsView {
+    updated: String,
+    saved: u64,
+    stale: bool,
+    pick: Option<String>,
+    mods: Vec<mods::Mod>,
+    installable: Vec<mods::Entry>,
+    installs: std::collections::BTreeMap<String, ModInstall>,
+    ports: Vec<ModPort>,
+}
+
+impl App {
+    async fn community(&self, force: bool) -> Res<(portwatch::Catalog, cache::Fetched)> {
+        let fetched = cache::fetch(&self.http, &self.cache_dir, config::PORTWATCH_URL, 15 * 60, force, 8 << 20, |b| {
+            portwatch::parse(b).is_some()
+        })
+        .await
+        .map_err(portwatch_error)?;
+        Ok((portwatch::parse(&fetched.body).ok_or("Dados guardados inválidos.")?, fetched))
+    }
+
+    async fn tracker(&self) -> Res<(tracker::Tracker, bool)> {
+        let fetched = cache::fetch(&self.http, &self.cache_dir, config::TRACKER_URL, 30 * 60, false, 8 << 20, |b| {
+            tracker::parse(b).is_some()
+        })
+        .await
+        .map_err(portwatch_error)?;
+        Ok((tracker::parse(&fetched.body).ok_or("Dados guardados inválidos.")?, fetched.stale))
+    }
+
+    fn port_installed(&self, port: &manifest::Port) -> bool {
+        let s = self.settings();
+        match (s.install(&port.id), s.game_dir.as_deref()) {
+            (Some(i), Some(g)) => Path::new(g).join(&i.exe).is_file(),
+            _ => false,
+        }
+    }
+
+    fn mods_target(&self, port_id: &str) -> Res<(manifest::Port, PathBuf, PathBuf)> {
+        let port = self.port(port_id)?;
+        let game = self.game_dir()?;
+        let dir = port.mods_dir.clone().ok_or("Este port não tem pasta de mods na nossa lista.")?;
+        if !self.port_installed(&port) {
+            return Err("Instale o port antes dos mods.".into());
+        }
+        let target = game.join(&port.subdir).join(dir.replace('/', "\\"));
+        Ok((port, game, target))
+    }
+
+    fn fitting_mods(port: &manifest::Port, mods: &[mods::Entry]) -> Vec<String> {
+        mods.iter().filter(|m| App::mod_fits(port, &m.asset).is_ok()).map(|m| m.id.clone()).collect()
+    }
+
+    /// The port loads only some kinds of file from its mods folder (Yotikz: only .dll).
+    fn mod_fits(port: &manifest::Port, file: &str) -> Res<()> {
+        let lower = file.to_ascii_lowercase();
+        match port.mods_accept.is_empty() || port.mods_accept.iter().any(|e| lower.ends_with(&e.to_ascii_lowercase())) {
+            true => Ok(()),
+            false => Err(format!("O {} só carrega {} da pasta de mods; este mod é {}.", port.name, port.mods_accept.join(", "), lower.rsplit_once('.').map(|(_, e)| format!(".{e}")).unwrap_or_default())),
+        }
+    }
+}
+
+#[tauri::command]
+async fn mods_load(app: State<'_, App>, force: bool) -> Res<ModsView> {
+    let fetched = cache::fetch(&app.http, &app.cache_dir, config::MODS_URL, 60 * 60, force, 16 << 20, |b| mods::parse(b).is_some())
+        .await
+        .map_err(portwatch_error)?;
+    let catalog = mods::parse(&fetched.body).ok_or("Dados guardados inválidos.")?;
+    let manifest = app.manifest();
+    let ports = manifest
+        .ports
+        .iter()
+        .filter(|p| p.mods_dir.is_some() && manifest.blocked(&p.id).is_none() && app.port_installed(p))
+        .map(|p| ModPort { id: p.id.clone(), name: p.name.clone(), fits: App::fitting_mods(p, &manifest.mods) })
+        .collect();
+    Ok(ModsView {
+        updated: catalog.updated,
+        saved: fetched.saved,
+        stale: fetched.stale,
+        pick: catalog.pick,
+        mods: catalog.mods,
+        installable: manifest.mods,
+        installs: app.settings().mods_here(),
+        ports,
+    })
+}
+
+#[tauri::command]
+async fn mod_install(app: State<'_, App>, id: String, port: String) -> Res<ModInstall> {
+    let entry = app.manifest().mod_entry(&id).cloned().ok_or("Este mod não tem instalação pelo launcher. Veja no GitHub.")?;
+    let (target_port, game, target_dir) = app.mods_target(&port)?;
+    App::mod_fits(&target_port, &entry.asset)?;
+    let _guard = app.claim(format!("a instalação do mod {id}"), "Feche o jogo antes de mexer nos mods.")?;
+    let (tag, asset) = match entry.host.as_deref() {
+        Some(host) => {
+            let url = forge::releases_url(host, &entry.repo).ok_or("Site do mod não aceito.")?;
+            forge::pick(&app.http, &app.cache_dir, &app.gh, &entry, host, &url).await?
+        }
+        None => match resolve::resolve(&app.gh, &entry.as_port(), Vendor::Unknown, None).await {
+            Resolution::Ready(p) => (p.tag, p.asset),
+            Resolution::Unavailable { reason, .. } => return Err(reason),
+            Resolution::NoAsset { message } => return Err(message),
+            Resolution::NoRelease => return Err("Este mod ainda não tem versão publicada.".into()),
+            Resolution::Offline { .. } => return Err("Não foi possível conectar ao GitHub. Verifique sua internet.".into()),
+        },
+    };
+    let name = asset.name.clone();
+    if !mods::single_file(&name) || name.contains(['{', '}']) {
+        return Err(format!("O arquivo {name} não é um mod de um arquivo só."));
+    }
+    let file = install::downloads_dir().join(install::download_name(&format!("mod-{id}"), &tag, &name));
+    install::download(&install::download_client(), &asset.url, &file, asset.size, |_, _| {}).await?;
+    let (check, size, sha) = (file.clone(), asset.size, asset.sha256.clone());
+    tokio::task::spawn_blocking(move || install::verify(&check, size, sha.as_deref())).await.map_err(|e| e.to_string())??;
+    let key = format!("{port}/{id}");
+    let old = app.settings().mods_here().get(&key).cloned();
+    std::fs::create_dir_all(&target_dir).map_err(|e| install::io_message(&e))?;
+    let target = target_dir.join(&name);
+    let copied = std::fs::copy(&file, &target).map_err(|e| install::io_message(&e));
+    let _ = std::fs::remove_file(&file);
+    copied?;
+    let rel = target.strip_prefix(&game).unwrap_or(&target).to_string_lossy().into_owned();
+    if let Some(old) = old {
+        let _ = std::fs::remove_file(game.join(format!("{}{}", old.file, mods::OFF)));
+        if !old.file.eq_ignore_ascii_case(&rel) {
+            let _ = std::fs::remove_file(game.join(&old.file));
+        }
+    }
+    let record = ModInstall { tag, file: rel, sha256: asset.sha256, off: false };
+    app.update(|s| s.record_mod(key, Some(record.clone())))?;
+    Ok(record)
+}
+
+// Async: it asks whether the session ended, which can put the mods folder back (disk work).
+#[tauri::command(async)]
+fn mod_remove(app: State<App>, id: String, port: String) -> Res<()> {
+    let _guard = app.claim(format!("a remoção do mod {id}"), "Feche o jogo antes de mexer nos mods.")?;
+    let game = app.game_dir()?;
+    let key = format!("{port}/{id}");
+    if let Some(record) = app.settings().mods_here().get(&key) {
+        for file in [record.file.clone(), format!("{}{}", record.file, mods::OFF)] {
+            match std::fs::remove_file(game.join(file)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(install::io_message(&e)),
+                _ => {}
+            }
+        }
+    }
+    app.update(|s| s.record_mod(key, None))
+}
+
+// Async: it asks whether the session ended, which can put the mods folder back (disk work).
+#[tauri::command(async)]
+fn mod_toggle(app: State<App>, id: String, port: String, on: bool) -> Res<()> {
+    let _guard = app.claim(format!("a troca do mod {id}"), "Feche o jogo antes de mexer nos mods.")?;
+    let game = app.game_dir()?;
+    let key = format!("{port}/{id}");
+    let mut record = app.settings().mods_here().get(&key).cloned().ok_or("Este mod não foi instalado pelo launcher.")?;
+    mods::switch(&game, &record.file, on)?;
+    record.off = !on;
+    app.update(|s| s.record_mod(key, Some(record)))
+}
+
+impl App {
+    /// mods.json (static file, 1 h cache) and, only if the Mods page already fetched it, the Lab's
+    /// author-declared ports: the port page never asks the Lab API by itself.
+    async fn mod_facts(&self) -> (Vec<mods::Mod>, std::collections::BTreeMap<String, Vec<lab::ModRelease>>) {
+        let catalog = cache::fetch(&self.http, &self.cache_dir, config::MODS_URL, 60 * 60, false, 16 << 20, |b| mods::parse(b).is_some())
+            .await
+            .ok()
+            .and_then(|f| mods::parse(&f.body))
+            .map(|c| c.mods)
+            .unwrap_or_default();
+        let declared = Some(self.manifest().lab)
+            .filter(|on| *on)
+            .and_then(|_| cache::read(&self.cache_dir, &format!("{}mods", config::LAB_API)))
+            .and_then(|e| lab::parse_mods(&e.body))
+            .unwrap_or_default();
+        (catalog, declared)
+    }
+
+    fn compat(&self, facts: &(Vec<mods::Mod>, std::collections::BTreeMap<String, Vec<lab::ModRelease>>), id: &str, port: &str) -> mods::Compat {
+        let works = facts.0.iter().find(|m| m.id == id).map(|m| m.works.as_slice()).unwrap_or(&[]);
+        mods::compat(works, &mods::declared(facts.1.get(id).map(Vec::as_slice).unwrap_or(&[])), port)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModPreview {
+    compat: mods::Compat,
+    /// Where the file goes; `{version}` in the name is only known after reading the release.
+    dest: String,
+    replaces: bool,
+    removes: Option<String>,
+    note: String,
+    /// The mod's site publishes no SHA-256 (GitLab, Codeberg): installed as "não verificado".
+    unverified: bool,
+}
+
+/// What installing would do, shown before anything is downloaded.
+#[tauri::command]
+async fn mod_preview(app: State<'_, App>, id: String, port: String) -> Res<ModPreview> {
+    let entry = app.manifest().mod_entry(&id).cloned().ok_or("Este mod não tem instalação pelo launcher. Veja no GitHub.")?;
+    let (target_port, game, target_dir) = app.mods_target(&port)?;
+    App::mod_fits(&target_port, &entry.asset)?;
+    let dest = target_dir.join(entry.asset.replace("{version}", "<versão>"));
+    let old = app.settings().mods_here().get(&format!("{port}/{id}")).cloned();
+    let facts = app.mod_facts().await;
+    Ok(ModPreview {
+        compat: app.compat(&facts, &id, &port),
+        replaces: dest.is_file(),
+        removes: old.map(|o| game.join(&o.file)).filter(|o| o != &dest).map(|o| o.to_string_lossy().into_owned()),
+        dest: dest.to_string_lossy().into_owned(),
+        unverified: entry.host.is_some(),
+        note: entry.note,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PortMod {
+    id: String,
+    name: String,
+    tag: String,
+    file: String,
+    off: bool,
+    compat: mods::Compat,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PortModsView {
+    dir: Option<String>,
+    files: usize,
+    parked: bool,
+    mods: Vec<PortMod>,
+}
+
+/// The mods this port has: the ones the launcher installed (with on/off and "works on") and how
+/// many files the mods folder holds in all.
+#[tauri::command]
+async fn port_mods(app: State<'_, App>, id: String) -> Res<PortModsView> {
+    let port = app.port(&id)?;
+    let game = app.game_dir()?;
+    let Some(dir) = port.mods_dir.as_deref().map(|d| game.join(&port.subdir).join(d.replace('/', "\\"))) else {
+        return Ok(PortModsView { dir: None, files: 0, parked: false, mods: vec![] });
+    };
+    let prefix = format!("{id}/");
+    let installed: Vec<(String, ModInstall)> = app.settings().mods_here().into_iter().filter_map(|(k, v)| Some((k.strip_prefix(&prefix)?.to_string(), v))).collect();
+    let facts = if installed.is_empty() { Default::default() } else { app.mod_facts().await };
+    let mods = installed
+        .into_iter()
+        .map(|(mod_id, m)| PortMod {
+            name: facts.0.iter().find(|x| x.id == mod_id).map(|x| x.name.clone()).unwrap_or_else(|| mod_id.clone()),
+            compat: app.compat(&facts, &mod_id, &id),
+            id: mod_id,
+            tag: m.tag,
+            file: m.file,
+            off: m.off,
+        })
+        .collect();
+    Ok(PortModsView {
+        files: std::fs::read_dir(&dir).map(|r| r.flatten().filter(|e| e.path().is_file()).count()).unwrap_or(0),
+        parked: mods::parked(&dir).exists(),
+        dir: Some(dir.to_string_lossy().into_owned()),
+        mods,
+    })
+}
+
+impl App {
+    async fn lab<T>(&self, path: &str, ttl: u64, max: usize, parse: impl Fn(&[u8]) -> Option<T>) -> Res<Option<T>> {
+        let on = self.manifest.lock().unwrap().0.lab;
+        let got = lab::get(&self.http, &self.cache_dir, config::LAB_API, on, path, ttl, max, |b| parse(b).is_some())
+            .await
+            .map_err(portwatch_error)?;
+        got.map(|f| parse(&f.body).ok_or_else(|| "Dados guardados inválidos.".to_string())).transpose()
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StatsView {
+    stats: Option<lab::Stats>,
+    mine: Option<String>,
+}
+
+#[tauri::command]
+async fn lab_stats(app: State<'_, App>, id: String) -> Res<Option<StatsView>> {
+    if !lab::safe_id(&id) {
+        return Err("Port inválido.".into());
+    }
+    let Some(stats) = app.lab(&format!("stats/{id}"), 30 * 60, 1 << 20, lab::parse_stats).await? else { return Ok(None) };
+    let mine = match (&stats, app.system.gpu.as_deref()) {
+        (Some(s), Some(gpu)) => lab::match_card(gpu, app.system.vram_gb, s.by_card.iter().map(|c| c.card.as_str())),
+        _ => None,
+    };
+    Ok(Some(StatsView { stats, mine }))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EstimatesView {
+    gpu: Option<String>,
+    card: Option<String>,
+    cpu: Option<String>,
+    estimates: std::collections::BTreeMap<String, lab::Estimate>,
+}
+
+#[tauri::command]
+async fn lab_estimates(app: State<'_, App>) -> Res<Option<EstimatesView>> {
+    let Some(samples) = app.lab("samples", 6 * 3600, 4 << 20, lab::parse_samples).await? else { return Ok(None) };
+    let sys = &app.system;
+    let pc = lab::Pc { gpu: sys.gpu.as_deref(), vram_gb: sys.vram_gb, ram_gb: sys.ram_gb, cpu: sys.cpu.as_deref() };
+    let estimates = samples.builds.iter().filter_map(|(id, rows)| Some((id.clone(), lab::estimate(&samples, rows, &pc)?))).collect();
+    Ok(Some(EstimatesView {
+        card: pc.gpu.and_then(|g| lab::match_card(g, pc.vram_gb, samples.gpus.iter().map(String::as_str))),
+        cpu: pc.cpu.and_then(|c| lab::match_cpu(c, samples.cpus.iter().map(String::as_str))),
+        gpu: sys.gpu.clone(),
+        estimates,
+    }))
+}
+
+#[tauri::command]
+async fn lab_builds(app: State<'_, App>) -> Res<Option<lab::ComingList>> {
+    let Some(mut list) = app.lab("builds", 30 * 60, 4 << 20, lab::parse_builds).await? else { return Ok(None) };
+    let manifest = app.manifest();
+    for b in &mut list.builds {
+        b.in_launcher = manifest
+            .ports
+            .iter()
+            .find(|p| p.id == b.id || b.repo.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(&p.repo)))
+            .filter(|p| manifest.blocked(&p.id).is_none())
+            .map(|p| p.id.clone());
+    }
+    Ok(Some(list))
+}
+
+#[tauri::command]
+async fn lab_mods(app: State<'_, App>) -> Res<Option<std::collections::BTreeMap<String, Vec<lab::ModRelease>>>> {
+    app.lab("mods", 60 * 60, 16 << 20, lab::parse_mods).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServersView {
+    saved: u64,
+    stale: bool,
+    /// Only FasterMP: the list with every platform did not answer.
+    partial: bool,
+    featured: Vec<servers::Pinned>,
+    servers: Vec<servers::Server>,
+}
+
+#[tauri::command]
+async fn servers_load(app: State<'_, App>, force: bool) -> Res<ServersView> {
+    let live = cache::fetch(&app.http, &app.cache_dir, config::SERVERS_LIVE_URL, 120, force, 4 << 20, |b| servers::parse_live(b).is_some()).await;
+    // PortWatch down: FasterMP's own list, unless it is down too and an older full list is saved.
+    let (fetched, partial) = match live {
+        Ok(f) if !f.stale => (Ok(f), false),
+        live => match (cache::fetch(&app.http, &app.cache_dir, config::SERVERS_URL, 60, force, 4 << 20, |b| servers::parse(b).is_some()).await, live) {
+            (Ok(f), Err(_)) => (Ok(f), true),
+            (Ok(f), Ok(_)) if !f.stale => (Ok(f), true),
+            (_, live) => (live, false),
+        },
+    };
+    let fetched = fetched.map_err(|e| match e {
+        cache::FetchError::Offline => "Sem conexão com a lista de servidores e nenhum dado guardado.".to_string(),
+        cache::FetchError::Invalid => "A lista de servidores respondeu num formato que não conhecemos.".to_string(),
+    })?;
+    let parse = if partial { servers::parse } else { servers::parse_live };
+    let all = parse(&fetched.body).ok_or("Dados guardados inválidos.")?;
+    let manifest = app.manifest();
+    let blocked = |s: &servers::Server| manifest.blocked.iter().any(|b| s.is(&b.id));
+    let featured: Vec<servers::Featured> = manifest.featured.iter().filter(|f| manifest.blocked(&f.key).is_none() && manifest.blocked(&f.fingerprint).is_none()).cloned().collect();
+    let (featured, servers, log) = servers::pin(all.into_iter().filter(|s| !blocked(s)).collect(), &featured);
+    if !log.is_empty() {
+        use std::io::Write;
+        let _ = std::fs::create_dir_all(config::data_dir().join("logs"));
+        let path = config::data_dir().join("logs").join("servidores.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            for line in log {
+                let _ = writeln!(f, "{} {line}", config::now());
+            }
+        }
+    }
+    Ok(ServersView { saved: fetched.saved, stale: fetched.stale, partial, featured, servers })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CardView {
+    card: Option<tracker::Card>,
+    stale: bool,
+    report: Option<String>,
+}
+
+#[tauri::command]
+async fn port_card(app: State<'_, App>, id: String) -> Res<CardView> {
+    let repo = match app.manifest().port(&id) {
+        Some(p) => p.repo.clone(),
+        None => app.community(false).await.ok().and_then(|(c, _)| c.build(&id)?.repo.clone()).unwrap_or_default(),
+    };
+    let (tracker, stale) = app.tracker().await?;
+    Ok(CardView { card: tracker.card(&id, &repo), stale, report: lab::report_url(&id) })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OutsideView {
+    repo: Option<String>,
+    unavailable: Option<String>,
+}
+
+#[tauri::command]
+async fn port_outside(app: State<'_, App>, id: String) -> Res<OutsideView> {
+    if let Some(b) = app.manifest().blocked(&id) {
+        return Err(format!("Este port foi retirado do launcher. {}", b.reason));
+    }
+    let repo = app.community(false).await?.0.github_repo(&id);
+    let unavailable = match &repo {
+        Some(r) => resolve::gone(&app.gh, r).await,
+        None => None,
+    };
+    Ok(OutsideView { repo, unavailable })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SixmView {
+    installed: Option<String>,
+    present: bool,
+    latest: Option<String>,
+    game_dir: bool,
+}
+
+#[tauri::command]
+async fn sixm_view(app: State<'_, App>) -> Res<SixmView> {
+    app.port(sixm::ID)?;
+    let s = app.settings();
+    let install = s.install(sixm::ID).cloned();
+    let present = match (&install, s.game_dir.as_deref()) {
+        (Some(i), Some(g)) => Path::new(g).join(&i.exe).is_file(),
+        _ => false,
+    };
+    let url = sixm::update_url(sixm::SITE);
+    let latest = cache::fetch(&sixm::client(), &app.cache_dir, &url, 900, false, 64 << 10, |b| sixm::build(b).is_some())
+        .await
+        .ok()
+        .and_then(|f| sixm::build(&f.body))
+        .filter(|b| install.as_ref().and_then(|i| sixm::build_of(&i.tag)).is_none_or(|have| *b >= have))
+        .map(sixm::tag);
+    Ok(SixmView { installed: install.map(|i| i.tag), present, latest, game_dir: s.game_dir.is_some() })
+}
+
+// Async: it asks whether the session ended, which can put the mods folder back (disk work).
+#[tauri::command(async)]
+fn sixm_open(app: State<App>) -> Res<()> {
+    app.open_sixm()
+}
+
+impl App {
+    fn open_sixm(&self) -> Res<()> {
+        self.port(sixm::ID)?;
+        // shortcut: só vê o 6M aberto por esta execução do launcher; procurar o processo pelo nome se um aberto por fora virar problema.
+        if self.sixm.lock().unwrap().as_ref().is_some_and(|j| j.active() > 0) {
+            return Err("O 6M já está aberto. Feche-o antes de abrir de novo.".into());
+        }
+        let _guard = self.claim("a abertura do 6M".into(), "")?;
+        let install = self.settings().install(sixm::ID).cloned().ok_or("Instale o 6M primeiro.")?;
+        let game = self.game_dir()?;
+        let exe = game.join(&install.exe);
+        let dir = exe.parent().ok_or("Pasta do 6M inválida.")?;
+        // Same check as a port: an exe or library swapped since install is not opened.
+        if let Some(changed) = launch::exe_changed(&exe, install.exe_sha256.as_deref()).or_else(|| launch::files_changed(&game.join(sixm::SUBDIR))) {
+            return Err(format!("{changed} Em Servidores, instale o 6M de novo."));
+        }
+        let child = std::process::Command::new(&exe).current_dir(dir).spawn().map_err(|e| install::io_message(&e))?;
+        *self.sixm.lock().unwrap() = launch::Job::new().filter(|j| j.assign(&child));
+        Ok(())
+    }
+}
+
+/// `Ok(Some(message))` means the port's exe changed since install and nothing was opened; the
+/// screen offers to repair or to open anyway (`force`).
+#[tauri::command]
+async fn port_launch(app: State<'_, App>, id: String, force: Option<bool>, no_mods: Option<bool>) -> Res<Option<String>> {
+    let port = app.port(&id)?;
+    let game_dir = app.game_dir()?;
+    // Held until the session is recorded: no install can start while the saves are backed up.
+    let _guard = app.claim(format!("a abertura do {}", port.name), "")?;
+    let blocking: Vec<String> = game::check(&game_dir).into_iter().filter(|i| i.blocking).map(|i| i.text).collect();
+    if !blocking.is_empty() {
+        return Err(blocking.join(" "));
+    }
+    let install = app.settings().install(&id).cloned().ok_or("Instale o port antes de jogar.")?;
+    if force != Some(true) {
+        let (exe, sha, dir) = (game_dir.join(&install.exe), install.exe_sha256.clone(), game_dir.join(&port.subdir));
+        if let Some(changed) = tokio::task::spawn_blocking(move || launch::exe_changed(&exe, sha.as_deref()).or_else(|| launch::files_changed(&dir))).await.map_err(|e| e.to_string())? {
+            return Ok(Some(changed));
+        }
+    }
+    let (backup_dir, backup_port, keep) = (game_dir.clone(), port.clone(), app.backup_keep());
+    // A failed backup (full disk) does not keep the person from playing; the save screen shows the last one.
+    let _ = tokio::task::spawn_blocking(move || match saves_dir(&backup_dir, &backup_port) {
+        Some(dir) => saves::backup(&dir, &backups_dir(&backup_port.id), "jogar", false, config::now(), keep).map(drop),
+        None => Ok(()),
+    })
+    .await;
+    let plan = app.plan(&port, &game_dir, &install)?;
+    let mods_dir = port.mods_dir.as_deref().map(|d| game_dir.join(&port.subdir).join(d.replace('/', "\\")));
+    let parked = match (no_mods == Some(true), mods_dir) {
+        (true, Some(dir)) => mods::park(&dir)?.then_some(dir),
+        _ => None,
+    };
+    let (child, job) = match launch::spawn(&plan, &log_path(&id)) {
+        Ok(started) => started,
+        Err(e) => {
+            if let Some(dir) = &parked {
+                let _ = mods::unpark(dir);
+            }
+            return Err(e);
+        }
+    };
+    let running = Running { id: id.clone(), child, job, code: None, stopped: false, tag: install.tag.clone(), started: config::now(), parked };
+    *app.child.lock().unwrap() = Some(running);
+    app.presence(Some(port.name.clone()));
+    app.update(|s| s.selected = Some(id))?;
+    Ok(None)
+}
+
+impl App {
+    fn plan(&self, port: &manifest::Port, game_dir: &Path, install: &Install) -> Res<launch::Plan> {
+        let data = config::data_dir().join("ports").join(&port.id);
+        let chosen = self.settings().options.get(&port.id).cloned().unwrap_or_default();
+        launch::plan(port, game_dir, &install.exe, &data, &self.manifest().env_prefixes(), std::env::vars().map(|(k, _)| k), &chosen)
+            .ok_or_else(|| "A pasta do jogo não tem o game_scarlett_master.exe.".into())
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandView {
+    options: Vec<manifest::LaunchOption>,
+    chosen: std::collections::BTreeMap<String, String>,
+    /// The exact line and variables "Jogar" runs; none until the port is installed.
+    text: Option<String>,
+}
+
+/// "Recomendado para este PC" for the first-run assistant. The Lab samples are read only when the
+/// assistant reaches this step (and only with the Lab on), never at launcher start.
+#[tauri::command]
+async fn recommend(app: State<'_, App>) -> Res<Option<recommend::Pick>> {
+    let (catalog, _) = app.community(false).await?;
+    let sys = &app.system;
+    let pc = lab::Pc { gpu: sys.gpu.as_deref(), vram_gb: sys.vram_gb, ram_gb: sys.ram_gb, cpu: sys.cpu.as_deref() };
+    let estimates = match app.lab("samples", 6 * 3600, 4 << 20, lab::parse_samples).await {
+        Ok(Some(samples)) => samples.builds.iter().filter_map(|(id, rows)| Some((id.clone(), lab::estimate(&samples, rows, &pc)?))).collect(),
+        _ => Default::default(),
+    };
+    let manifest = app.manifest();
+    let installable = |id: &str| manifest.blocked(id).is_none() && manifest.port(id).is_some_and(|p| p.state == manifest::State::Ok);
+    let mine = recommend::Pc { vendor: app.vendor(), vram_gb: sys.vram_gb, ram_gb: sys.ram_gb };
+    Ok(recommend::recommend(&catalog.builds, installable, &mine, &estimates))
+}
+
+#[tauri::command(async)]
+fn wizard_done(app: State<App>, done: bool) -> Res<()> {
+    app.update(|s| s.wizard_done = done)
+}
+
+/// "Checar meu PC": Windows, D3D12, Resizable BAR, TDR and video driver, read only.
+#[tauri::command]
+async fn pc_check() -> Res<Vec<system::Check>> {
+    tokio::task::spawn_blocking(|| system::checks(&system::facts())).await.map_err(|e| e.to_string())
+}
+
+// Async: o plano confere o exe na pasta do jogo, que pode ser um disco lento ou desconectado.
+#[tauri::command(async)]
+fn port_command(app: State<App>, id: String) -> Res<CommandView> {
+    let port = app.port(&id)?;
+    let s = app.settings();
+    let text = match (s.install(&id), app.game_dir()) {
+        (Some(install), Ok(game)) => app.plan(&port, &game, install).ok().map(|p| p.text()),
+        _ => None,
+    };
+    Ok(CommandView { chosen: s.options.get(&id).cloned().unwrap_or_default(), options: port.options, text })
+}
+
+/// `value: None` goes back to the port's own default.
+#[tauri::command(async)]
+fn set_option(app: State<App>, id: String, key: String, value: Option<String>) -> Res<CommandView> {
+    let port = app.port(&id)?;
+    let option = port.options.iter().find(|o| o.key == key).ok_or("Opção desconhecida.")?;
+    if value.as_deref().is_some_and(|v| !option.values.iter().any(|c| c.value == v)) {
+        return Err("Valor fora da lista documentada pelo autor.".into());
+    }
+    app.update(|s| {
+        let mine = s.options.entry(id.clone()).or_default();
+        match value {
+            Some(v) => mine.insert(key, v),
+            None => mine.remove(&key),
+        };
+    })?;
+    port_command(app, id)
+}
+
+fn log_path(id: &str) -> PathBuf {
+    config::data_dir().join("logs").join(format!("{id}.log"))
+}
+
+fn read_from(path: &Path, from: u64, max: u64) -> (String, u64) {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return (String::new(), 0) };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    // A new session truncates the log: start again from its end.
+    let start = if from > len { len.saturating_sub(max) } else { from.max(len.saturating_sub(max)) };
+    let mut bytes = Vec::new();
+    let _ = f.seek(SeekFrom::Start(start)).and_then(|_| f.read_to_end(&mut bytes));
+    (String::from_utf8_lossy(&bytes).into_owned(), start + bytes.len() as u64)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExitView {
+    id: String,
+    code: Option<String>,
+    advice: Option<crash::Advice>,
+}
+
+/// How the last session ended, once: only when it failed (exit code other than 0).
+// Async: it asks whether the session ended, which can put the mods folder back (disk work).
+#[tauri::command(async)]
+fn port_exit(app: State<App>) -> Option<ExitView> {
+    app.playing();
+    let (id, code) = app.last_exit.lock().unwrap().take()?;
+    let code = code.filter(|c| *c != 0)?;
+    let (tail, _) = read_from(&log_path(&id), u64::MAX, 64 << 10);
+    Some(ExitView { advice: crash::explain(Some(code), &tail), code: Some(crash::code_text(code)), id })
+}
+
+/// The session that just ended, once, for the summary shown when the port closes.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionEnd {
+    #[serde(flatten)]
+    session: sessions::Session,
+    report: Option<String>,
+}
+
+// Async: it asks whether the session ended, which can put the mods folder back (disk work).
+#[tauri::command(async)]
+fn session_last(app: State<App>) -> Option<SessionEnd> {
+    app.playing();
+    let session = app.last_session.lock().unwrap().take()?;
+    let report = app.manifest().lab.then(|| lab::report_url(&session.port)).flatten();
+    Some(SessionEnd { session, report })
+}
+
+#[tauri::command(async)]
+fn sessions_view(id: String) -> sessions::History {
+    sessions::history(&sessions::load(&sessions_path()), &id)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LogChunk {
+    text: String,
+    next: u64,
+}
+
+/// The port's output from byte `from` on (the last 32 KB at most), for the live log.
+#[tauri::command(async)]
+fn port_log(app: State<App>, id: String, from: Option<u64>) -> Res<LogChunk> {
+    app.port(&id)?;
+    let (text, next) = read_from(&log_path(&id), from.unwrap_or(u64::MAX), 32 << 10);
+    Ok(LogChunk { text, next })
+}
+
+/// Zips the launcher and port logs with a PC summary, without personal data, and shows the file.
+#[tauri::command]
+async fn logs_pack(app: State<'_, App>) -> Res<String> {
+    let s = app.settings();
+    let sys = &app.system;
+    let gb = |v: Option<f64>| v.map(|g| format!("{g:.1} GB")).unwrap_or("?".into());
+    let mut summary = vec![
+        format!("ImagicTheLauncher {}", config::VERSION),
+        format!("Windows: {}", system::windows_name().unwrap_or("?".into())),
+        format!("Placa: {} ({:?}), memória de vídeo {}", sys.gpu.as_deref().unwrap_or("?"), app.vendor(), gb(sys.vram_gb)),
+        format!("Processador: {}", sys.cpu.as_deref().unwrap_or("?")),
+        format!("RAM: {}", gb(sys.ram_gb)),
+        format!("Pasta do jogo: {}", s.game_dir.as_deref().unwrap_or("não escolhida")),
+    ];
+    if let Some(dir) = s.game_dir.as_deref() {
+        let dir = PathBuf::from(dir);
+        summary.push(format!("Versão do jogo: {}", game::copy_info(&dir).and_then(|c| c.version).unwrap_or("?".into())));
+        let issues = tokio::task::spawn_blocking(move || game::check(&dir)).await.map_err(|e| e.to_string())?;
+        summary.extend(issues.into_iter().map(|i| format!("Aviso da pasta: {}", i.text)));
+    }
+    for (id, i) in s.game_dir.as_deref().and_then(|d| s.installs.get(&settings::game_key(d))).into_iter().flatten() {
+        summary.push(format!("Port {id}: {} ({}, {}, pacote {})", i.tag, i.exe, i.asset, i.variant));
+    }
+    summary.push(format!("Abertos agora: {}", app.playing().unwrap_or("nenhum".into())));
+    let text = summary.join("\n");
+    let out = tokio::task::spawn_blocking(move || {
+        support::pack(&config::data_dir().join("logs"), &text, &config::data_dir().join("suporte"), &support::Private::from_env(), config::now())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let _ = tauri_plugin_opener::reveal_item_in_dir(&out);
+    Ok(out.to_string_lossy().into_owned())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavesView {
+    known: bool,
+    dir: Option<String>,
+    exists: bool,
+    shared: Vec<String>,
+    backups: Vec<saves::Backup>,
+    keep: u32,
+}
+
+// Async: lê a pasta de saves e a de backups.
+#[tauri::command(async)]
+fn saves_view(app: State<App>, id: String) -> Res<SavesView> {
+    let port = app.port(&id)?;
+    let game_dir = app.game_dir()?;
+    let dir = saves_dir(&game_dir, &port);
+    let manifest = app.manifest();
+    let shared = match &dir {
+        Some(d) => manifest
+            .ports
+            .iter()
+            .filter(|p| p.id != id && saves_dir(&game_dir, p).is_some_and(|o| o.to_string_lossy().eq_ignore_ascii_case(&d.to_string_lossy())))
+            .map(|p| p.name.clone())
+            .collect(),
+        None => vec![],
+    };
+    Ok(SavesView {
+        known: !port.saves.is_empty(),
+        exists: dir.as_ref().is_some_and(|d| d.is_dir()),
+        dir: dir.map(|d| d.to_string_lossy().into_owned()),
+        shared,
+        backups: saves::list(&backups_dir(&id)),
+        keep: app.backup_keep() as u32,
+    })
+}
+
+#[tauri::command]
+async fn saves_backup(app: State<'_, App>, id: String) -> Res<Option<saves::Backup>> {
+    let port = app.port(&id)?;
+    let dir = saves_dir(&app.game_dir()?, &port).ok_or("Não sabemos onde este port guarda os saves.")?;
+    // Never in the middle of a restore (it would zip a half-swapped folder) nor while the game writes.
+    let _guard = app.claim(format!("o backup dos saves do {}", port.name), "Feche o jogo antes de fazer o backup dos saves.")?;
+    let keep = app.backup_keep();
+    tokio::task::spawn_blocking(move || saves::backup(&dir, &backups_dir(&id), "manual", true, config::now(), keep)).await.map_err(|e| e.to_string())?
+}
+
+/// Restores a backup, after backing up the current saves (so a restore can be undone).
+#[tauri::command]
+/// `true` when the saves already there went to a "restaurar" backup first (there may be none).
+async fn saves_restore(app: State<'_, App>, id: String, name: String) -> Res<bool> {
+    let port = app.port(&id)?;
+    if !saves::safe_name(&name) {
+        return Err("Backup inválido.".into());
+    }
+    let _guard = app.claim(format!("a restauração dos saves do {}", port.name), "Feche o jogo antes de restaurar os saves.")?;
+    let game_dir = app.game_dir()?;
+    let dir = saves_dir(&game_dir, &port).ok_or("Não sabemos onde este port guarda os saves.")?;
+    let keep = app.backup_keep();
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from).unwrap_or_default();
+    let protected = vec![game_dir.join(&port.subdir), game_dir, env("USERPROFILE"), env("APPDATA"), env("LOCALAPPDATA"), env("SystemRoot"), config::data_dir()];
+    tokio::task::spawn_blocking(move || {
+        let backups = backups_dir(&id);
+        let file = backups.join(&name);
+        if !file.is_file() {
+            return Err("Esse backup não existe mais.".to_string());
+        }
+        // One more slot so the safety copy never pushes out the backup being restored.
+        let kept = saves::backup(&dir, &backups, "restaurar", true, config::now(), keep + 1)?.is_some();
+        saves::restore(&file, &dir, &protected, config::now()).map(|()| kept)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn saves_import(handle: AppHandle, app: State<'_, App>, id: String) -> Res<Option<saves::Backup>> {
+    use tauri_plugin_dialog::DialogExt;
+    let port = app.port(&id)?;
+    let _guard = app.claim(format!("a importação de saves do {}", port.name), "Feche o jogo antes de importar saves.")?;
+    let keep = app.backup_keep();
+    tokio::task::spawn_blocking(move || {
+        let Some(picked) = handle.dialog().file().set_title("Importar backup de saves").add_filter("Backup de saves", &["zip"]).blocking_pick_file() else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|e| e.to_string())?;
+        saves::import(&path, &backups_dir(&id), config::now(), keep).map(Some)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn saves_export(handle: AppHandle, app: State<'_, App>, id: String, name: String) -> Res<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    app.port(&id)?;
+    if !saves::safe_name(&name) {
+        return Err("Backup inválido.".into());
+    }
+    tokio::task::spawn_blocking(move || {
+        let file = backups_dir(&id).join(&name);
+        let Some(picked) = handle.dialog().file().set_title("Exportar backup de saves").set_file_name(format!("saves-{id}-{name}")).add_filter("Backup de saves", &["zip"]).blocking_save_file() else {
+            return Ok(None);
+        };
+        let to = picked.into_path().map_err(|e| e.to_string())?;
+        std::fs::copy(&file, &to).map_err(|e| install::io_message(&e))?;
+        Ok(Some(to.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(async)]
+fn set_backup_keep(app: State<App>, keep: u32) -> Res<u32> {
+    let keep = keep.clamp(1, 100);
+    app.update(|s| s.backup_keep = Some(keep))?;
+    for port in app.manifest().ports {
+        saves::prune(&backups_dir(&port.id), keep as usize);
+    }
+    Ok(keep)
+}
+
+/// Closes the port session: the port, the game and anything else they opened.
+// Async: espera o lock do processo, que `playing()` segura enquanto grava a sessão que terminou.
+#[tauri::command(async)]
+fn port_stop(app: State<App>) -> Res<()> {
+    let mut slot = app.child.lock().unwrap();
+    let r = slot.as_mut().ok_or("Nenhum port aberto pelo launcher.")?;
+    r.stopped = true;
+    if !r.job.as_ref().is_some_and(|j| j.terminate()) {
+        r.child.kill().map_err(|e| install::io_message(&e))?;
+    }
+    Ok(())
+}
+
+// Async: it asks whether the session ended, which can put the mods folder back (disk work).
+#[tauri::command(async)]
+fn playing(app: State<App>) -> Option<String> {
+    app.playing()
+}
+
+/// Lists every copy of the game; with no folder chosen yet and only one copy, it is chosen.
+#[tauri::command]
+async fn game_detect(app: State<'_, App>) -> Res<Vec<game::Copy>> {
+    let found = tokio::task::spawn_blocking(game::detect).await.map_err(|e| e.to_string())?;
+    if let [only] = found.as_slice() {
+        if app.settings().game_dir.is_none() {
+            app.update(|s| s.game_dir = Some(only.dir.clone()))?;
+        }
+    }
+    Ok(found)
+}
+
+#[tauri::command]
+async fn game_choose(app: State<'_, App>, path: String) -> Res<game::Choice> {
+    // Held while the folders are read and the choice saved: an install cannot start in between and
+    // write its record under the old folder.
+    let _guard = app.claim("a troca da pasta do jogo".into(), "Feche o jogo antes de trocar a pasta do jogo.")?;
+    let choice = tokio::task::spawn_blocking(move || game::choose(Path::new(&path))).await.map_err(|e| e.to_string())?;
+    if let Some(dir) = &choice.dir {
+        app.update(|s| s.game_dir = Some(dir.clone()))?;
+    }
+    Ok(choice)
+}
+
+#[tauri::command]
+async fn game_check(app: State<'_, App>) -> Res<Vec<game::Issue>> {
+    let dir = app.game_dir()?;
+    tokio::task::spawn_blocking(move || game::check(&dir)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn set_vendor(app: State<App>, vendor: Option<Vendor>) -> Res<Vendor> {
+    app.update(|s| s.vendor = vendor)?;
+    Ok(app.vendor())
+}
+
+// Async: it asks whether the session ended, which can put the mods folder back (disk work).
+#[tauri::command(async)]
+fn set_discord(app: State<App>, on: bool) -> Res<()> {
+    app.update(|s| s.discord = Some(on))?;
+    match on {
+        true => app.refresh_presence(),
+        // The presence thread can hold the pipe while Discord hangs: never wait for it here.
+        false => discord::clear(&app.discord),
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn select_port(app: State<App>, id: String) -> Res<()> {
+    app.update(|s| s.selected = Some(id))
+}
+
+#[tauri::command(async)]
+fn set_auto_update(app: State<App>, on: bool) -> Res<()> {
+    app.update(|s| s.auto_update = Some(on))
+}
+
+/// Follows or stops following a port (also one only on the PortWatch). Stopping forgets the version
+/// seen, so following again never announces an old one.
+#[tauri::command(async)]
+fn set_follow(app: State<App>, id: String, on: bool) -> Res<()> {
+    if id.is_empty() || id.len() > 100 || !id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+        return Err("Port inválido.".into());
+    }
+    app.update(|s| {
+        s.following.retain(|f| f != &id);
+        s.seen_tags.remove(&id);
+        if on {
+            s.following.push(id);
+        }
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Released {
+    id: String,
+    name: String,
+    tag: String,
+}
+
+/// New versions of the followed ports of our list, read through the same cached resolver as the
+/// port page (no extra GitHub calls). Ports only on the PortWatch have no release we read.
+#[tauri::command]
+async fn follow_check(handle: AppHandle, app: State<'_, App>) -> Res<Vec<Released>> {
+    let following = app.settings().following;
+    let mut found = Vec::new();
+    for port in app.manifest().ports.into_iter().filter(|p| following.contains(&p.id)) {
+        if app.port(&port.id).is_err() {
+            continue;
+        }
+        if let Resolution::Ready(picked) = resolve::resolve(&app.gh, &port, app.vendor(), None).await {
+            found.push((port.id.clone(), picked.tag.clone()));
+        }
+    }
+    let mut fresh = Vec::new();
+    app.update(|s| fresh = s.note_tags(found))?;
+    let auto = app.settings().auto_update.unwrap_or(true);
+    let released: Vec<Released> = fresh.into_iter().map(|(id, tag)| Released { name: app.port(&id).map(|p| p.name).unwrap_or_else(|_| id.clone()), id, tag }).collect();
+    // The banner covers a launcher in front; a Windows notice only when it is behind or minimized.
+    let behind = handle.get_webview_window("main").and_then(|w| w.is_focused().ok()) != Some(true);
+    if behind {
+        use tauri_plugin_notification::NotificationExt;
+        // A port instalado com atualização automática já ganha o aviso da própria atualização.
+        for r in released.iter().filter(|r| !(auto && app.port(&r.id).is_ok_and(|p| app.port_installed(&p)))) {
+            let shown = handle.notification().builder().title(format!("{} {} saiu", r.name, r.tag)).body("Abra o ImagicTheLauncher para ver.").show();
+            log_line("launcher.log", &format!("aviso do Windows de {} {}: {}", r.id, r.tag, shown.map_or_else(|e| e.to_string(), |_| "mostrado".into())));
+        }
+    }
+    Ok(released)
+}
+
+#[tauri::command(async)]
+fn unpin(app: State<App>, id: String) -> Res<()> {
+    app.update(|s| {
+        s.pinned.remove(&id);
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NewsView {
+    news: news::News,
+    stale: bool,
+    read: Vec<String>,
+    portwatch: Vec<tracker::Story>,
+    portwatch_error: Option<String>,
+}
+
+#[tauri::command]
+async fn news_load(app: State<'_, App>, force: bool) -> Res<NewsView> {
+    let mut stale = false;
+    let mut feed = None;
+    if let Some(url) = config::data_url("news.json") {
+        let signed = cache::fetch_signed(&app.http, &app.cache_dir, &url, 30 * 60, force, news::revision(config::EMBEDDED_NEWS.as_bytes()), |b| news::parse(b).is_some()).await;
+        if signed.refused {
+            log_line("launcher.log", "news.json publicado sem assinatura válida: ficou a cópia guardada ou a embutida");
+        }
+        if let Some(got) = signed.got {
+            stale = got.stale;
+            feed = news::parse(&got.body);
+        }
+    }
+    let news = feed.or_else(|| news::parse(config::EMBEDDED_NEWS.as_bytes())).unwrap_or_default();
+    let (portwatch, portwatch_error) = match app.tracker().await {
+        Ok((t, _)) => (t.news, None),
+        Err(e) => (vec![], Some(e)),
+    };
+    Ok(NewsView { news, stale, read: app.settings().read_news, portwatch, portwatch_error })
+}
+
+#[tauri::command(async)]
+fn news_read(app: State<App>, ids: Vec<String>) -> Res<()> {
+    app.update(|s| {
+        for id in ids {
+            if !s.read_news.contains(&id) {
+                s.read_news.push(id);
+            }
+        }
+    })
+}
+
+#[tauri::command]
+fn changelog() -> Vec<news::Section> {
+    news::changelog(config::CHANGELOG)
+}
+
+#[tauri::command(async)]
+fn mark_seen(app: State<App>) -> Res<()> {
+    app.update(|s| s.last_seen_version = Some(config::VERSION.into()))
+}
+
+const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+#[tauri::command]
+async fn update_check(handle: AppHandle) -> Res<Option<String>> {
+    use tauri_plugin_updater::UpdaterExt;
+    let Some(url) = config::updater_url() else { return Ok(None) };
+    let checked = async {
+        let updater = handle
+            .updater_builder()
+            .endpoints(vec![url.parse().map_err(|_| "URL inválida.".to_string())?])
+            .map_err(|e| e.to_string())?
+            .header("User-Agent", config::user_agent())
+            .map_err(|e| e.to_string())?
+            .timeout(UPDATE_CHECK_TIMEOUT)
+            .build()
+            .map_err(|e| e.to_string())?;
+        updater.check().await.map(|u| u.map(|u| u.version)).map_err(|e| e.to_string())
+    }
+    .await;
+    // "No new version" and "could not check" are different answers: the failure is logged and told.
+    if let Err(e) = &checked {
+        log_line("launcher.log", &format!("busca de atualização falhou: {e}"));
+    }
+    checked
+}
+
+fn log_line(file: &str, line: &str) {
+    use std::io::Write;
+    let dir = config::data_dir().join("logs");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(file)) {
+        let _ = writeln!(f, "{} {line}", config::now());
+    }
+}
+
+#[tauri::command]
+async fn update_install(handle: AppHandle, app: State<'_, App>) -> Res<()> {
+    use tauri_plugin_updater::UpdaterExt;
+    // The installer ends this process: never in the middle of an install, a restore or a game.
+    let _guard = app.claim("a atualização do launcher".into(), "Feche o jogo antes de atualizar o launcher.")?;
+    let url = config::updater_url().ok_or("Canal de atualização não configurado.")?.parse().map_err(|_| "URL inválida.")?;
+    let updater = handle
+        .updater_builder()
+        .endpoints(vec![url])
+        .map_err(|e| e.to_string())?
+        .header("User-Agent", config::user_agent())
+        .map_err(|e| e.to_string())?
+        .timeout(UPDATE_CHECK_TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut update = updater.check().await.map_err(|e| e.to_string())?.ok_or("Nenhuma versão nova.")?;
+    update.timeout = Some(UPDATE_DOWNLOAD_TIMEOUT);
+    let (mut done, mut last) = (0u64, std::time::Instant::now());
+    let progress = |chunk: usize, total: Option<u64>| {
+        done += chunk as u64;
+        if last.elapsed() >= Duration::from_millis(100) || total == Some(done) {
+            last = std::time::Instant::now();
+            let _ = handle.emit("update-progress", Progress { id: "launcher".into(), phase: "baixando", done, total });
+        }
+    };
+    update.download_and_install(progress, || {}).await.map_err(|e| e.to_string())?;
+    handle.restart()
+}
+
+pub fn run() {
+    let data = config::data_dir();
+    let cache_dir = data.join("cache");
+    let settings_path = data.join("settings.json");
+    install::clean_old_parts(&install::downloads_dir(), Duration::from_secs(7 * 86400));
+    let embedded = Manifest::embedded();
+    let manifest = match config::data_url("manifest.json").and_then(|u| cache::read_signed(&cache_dir, &u, embedded.revision)).and_then(|e| Manifest::parse(&e.body)) {
+        Some(m) => match m.over(embedded) {
+            (m, true) => (m, "cache"),
+            (m, false) => (m, "embutido"),
+        },
+        None => (embedded, "embutido"),
+    };
+    let state = App {
+        settings: Mutex::new(Settings::load(&settings_path)),
+        settings_path,
+        http: cache::client(Duration::from_secs(20), true),
+        gh: github::GitHub::new(config::GITHUB_API, config::GITHUB_WEB, data.join("github-cache")),
+        cache_dir,
+        manifest: Mutex::new(manifest),
+        child: Mutex::new(None),
+        last_exit: Mutex::new(None),
+        last_session: Mutex::new(None),
+        busy: Mutex::new(None),
+        cancel: tokio::sync::Notify::new(),
+        sixm: Mutex::new(None),
+        system: system::detect(),
+        discord: Default::default(),
+    };
+    tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            boot,
+            catalog,
+            manifest_load,
+            port_view,
+            port_versions,
+            port_install,
+            install_cancel,
+            port_rollback,
+            port_uninstall,
+            runtimes_install,
+            mods_load,
+            mod_install,
+            mod_remove,
+            mod_toggle,
+            mod_preview,
+            port_mods,
+            session_last,
+            port_command,
+            set_option,
+            pc_check,
+            recommend,
+            wizard_done,
+            sessions_view,
+            lab_stats,
+            lab_estimates,
+            lab_builds,
+            lab_mods,
+            servers_load,
+            port_card,
+            port_outside,
+            sixm_view,
+            sixm_open,
+            port_launch,
+            port_stop,
+            port_exit,
+            port_log,
+            logs_pack,
+            saves_view,
+            saves_backup,
+            saves_restore,
+            saves_import,
+            saves_export,
+            set_backup_keep,
+            playing,
+            game_detect,
+            game_choose,
+            game_check,
+            set_vendor,
+            set_discord,
+            select_port,
+            unpin,
+            set_auto_update,
+            set_follow,
+            follow_check,
+            news_load,
+            news_read,
+            changelog,
+            mark_seen,
+            update_check,
+            update_install
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running ImagicTheLauncher");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_app(dir: &Path) -> App {
+        App {
+            settings: Mutex::new(Settings::default()),
+            settings_path: dir.join("settings.json"),
+            cache_dir: dir.join("cache"),
+            http: cache::client(Duration::from_secs(1), true),
+            gh: github::GitHub::new("http://127.0.0.1:9", "http://127.0.0.1:9", dir.join("gh")),
+            manifest: Mutex::new((Manifest::default(), "embutido")),
+            child: Mutex::new(None),
+            last_exit: Mutex::new(None),
+            last_session: Mutex::new(None),
+            busy: Mutex::new(None),
+            cancel: tokio::sync::Notify::new(),
+            sixm: Mutex::new(None),
+            system: Default::default(),
+            discord: Default::default(),
+        }
+    }
+
+    #[test]
+    fn one_action_at_a_time_and_none_while_playing() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path());
+        let launching = app.claim("a abertura do VODKA".into(), "").unwrap();
+        let install = app.claim("a instalação do VODKA".into(), "Feche o jogo.").err().unwrap();
+        assert_eq!(install, "Espere terminar: a abertura do VODKA.", "install refused while Jogar backs up the saves");
+        assert!(app.claim("a atualização do launcher".into(), "x").is_err(), "launcher update refused too");
+        drop(launching);
+        assert!(app.claim("a instalação do VODKA".into(), "x").is_ok(), "freed when the action ends");
+        assert!(app.busy.lock().unwrap().is_none());
+        let child = std::process::Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
+        *app.child.lock().unwrap() =
+            Some(Running { id: "vodka".into(), child, job: None, code: None, stopped: false, tag: "v1".into(), started: 0, parked: None });
+        assert_eq!(app.claim("a instalação do VODKA".into(), "Feche o jogo.").err().unwrap(), "Feche o jogo.");
+        assert_eq!(app.claim("a abertura do VODKA".into(), "").err().unwrap(), "O vodka já está aberto.");
+        assert!(app.busy.lock().unwrap().is_none(), "a refused claim takes nothing");
+        let _ = app.child.lock().unwrap().as_mut().unwrap().child.kill();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_second_6m_is_refused_while_the_first_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path());
+        let mut child = std::process::Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
+        let job = launch::Job::new().filter(|j| j.assign(&child)).unwrap();
+        *app.sixm.lock().unwrap() = Some(job);
+        assert_eq!(app.open_sixm().unwrap_err(), "O 6M já está aberto. Feche-o antes de abrir de novo.");
+        assert!(app.busy.lock().unwrap().is_none(), "the refusal takes nothing");
+        assert!(app.sixm.lock().unwrap().as_ref().unwrap().terminate());
+        child.wait().unwrap();
+        let start = std::time::Instant::now();
+        while app.sixm.lock().unwrap().as_ref().unwrap().active() > 0 && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(app.open_sixm().unwrap_err(), "Instale o 6M primeiro.", "closed: it may open again");
+    }
+
+    #[test]
+    fn a_port_that_loads_only_dlls_never_gets_an_asi() {
+        let m = Manifest::embedded();
+        let yotikz = m.port("yotikz").unwrap();
+        let err = App::mod_fits(yotikz, "ViceNativeELS.asi").unwrap_err();
+        assert_eq!(err, "O Yotikz só carrega .dll da pasta de mods; este mod é .asi.");
+        assert!(App::mod_fits(yotikz, "Achievements.dll").is_ok());
+        assert!(App::mod_fits(m.port("vodka").unwrap(), "worldsmith.asi").is_ok(), "no list: any mod");
+        assert_eq!(App::fitting_mods(yotikz, &m.mods), ["gta-vi-achievements"], "the catalog offers Yotikz only the .dll");
+        assert_eq!(App::fitting_mods(m.port("vodka").unwrap(), &m.mods).len(), m.mods.len());
+    }
+
+    #[test]
+    fn live_log_reads_new_bytes_and_restarts_after_truncate() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("p.log");
+        assert_eq!(read_from(&log, 0, 10), (String::new(), 0));
+        std::fs::write(&log, "0123456789abc").unwrap();
+        assert_eq!(read_from(&log, u64::MAX, 4), ("9abc".into(), 13), "first read is the tail");
+        std::fs::write(&log, "0123456789abcdef").unwrap();
+        assert_eq!(read_from(&log, 13, 100), ("def".into(), 16));
+        std::fs::write(&log, "new").unwrap();
+        assert_eq!(read_from(&log, 16, 100), ("new".into(), 3), "a new session starts over");
+    }
+}

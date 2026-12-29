@@ -1,0 +1,526 @@
+import { createEffect, createResource, createRoot, createSignal } from 'solid-js';
+import type {
+    Boot,
+    CatalogView,
+    ExitView,
+    GameCopy,
+    Install,
+    ManifestView,
+    Page,
+    PortView,
+    Progress,
+    Released,
+    Resolution,
+    RuntimeProgress,
+    Section,
+    Session
+} from '@/launcher/types';
+import { call, onEvent, open } from '@/lib/api';
+import { decimal, duration } from '@/lib/format';
+
+export interface Banner {
+    id: string;
+    tone: 'primary' | 'success' | 'danger' | 'neutral';
+    text: string;
+    action?: { label: string; run: () => void };
+    progress?: () => Progress | null;
+}
+
+export const [boot, setBoot] = createSignal<Boot | null>(null);
+export const [manifest, setManifest] = createSignal<ManifestView | null>(null);
+export const [page, setPage] = createSignal<Page>({ name: 'ranking' });
+export const [progress, setProgress] = createSignal<Record<string, Progress>>({});
+export const [banners, setBanners] = createSignal<Banner[]>([]);
+export const [whatsNew, setWhatsNew] = createSignal<Section[] | null>(null);
+export const [unread, setUnread] = createSignal(0);
+export const [playing, setPlaying] = createSignal<string | null>(null);
+export const [launcherUpdate, setLauncherUpdate] = createSignal<string | null>(null);
+export const [runtimeProgress, setRuntimeProgress] = createSignal<RuntimeProgress | null>(null);
+export const [lastExit, setLastExit] = createSignal<ExitView | null>(null);
+export const [wizardOpen, setWizardOpen] = createSignal(false);
+/** Runtimes already in place during an "Instalar todos" (`<port>:<runtime>`, each port has its own
+ * folder), shown as installed before the whole batch ends. */
+export const [runtimeDone, setRuntimeDone] = createSignal<string[]>([]);
+export const runtimeIsDone = (port: string, name: string) => runtimeDone().includes(`${port}:${name}`);
+/** The last launcher update check failed (network, bad answer); told quietly in Settings. */
+export const [updateCheckFailed, setUpdateCheckFailed] = createSignal(false);
+export const [runtimeLog, setRuntimeLog] = createSignal<{ id: string; lines: string[] } | null>(null);
+/** Port whose "Jogar" is pending (saves backup, checks): blocks a second click and any install meanwhile. */
+export const [launching, setLaunching] = createSignal<string | null>(null);
+/** The backend runs one action at a time (play, install, runtimes, launcher update): mirror it on the buttons. */
+/** Port whose "Cancelar" was clicked: the button waits for the backend to stop the download. */
+export const [cancelling, setCancelling] = createSignal<string | null>(null);
+/** The launcher's own update download (`update-progress`), drawn under its banner. */
+export const [launcherProgress, setLauncherProgress] = createSignal<Progress | null>(null);
+export const busy = () => !!launching() || !!runtimeProgress() || Object.keys(progress()).length > 0;
+
+const [catalogRequest, setCatalogRequest] = createSignal({ force: false });
+export const [catalog] = createRoot(() =>
+    createResource(catalogRequest, (request) => call<CatalogView>('catalog', { force: request.force }))
+);
+export const refetchCatalog = (force = false) => setCatalogRequest({ force });
+
+const dismissed = new Set<string>();
+// Only standing notices stay dismissed for the session; the result of an action always shows again.
+const STANDING = /^(removed|no-game|launcher:|port:)/;
+
+export function pushBanner(banner: Banner) {
+    if (dismissed.has(banner.id)) return;
+    setBanners((list) => [...list.filter((b) => b.id !== banner.id), banner]);
+    // Confirmations go away on their own; errors and notices with an action wait for the person.
+    if (banner.tone === 'success' || (banner.tone === 'neutral' && !banner.action))
+        setTimeout(() => setBanners((list) => list.filter((b) => b !== banner)), 6000);
+}
+
+/** A notice whose problem is gone leaves on its own (not marked as dismissed by the person). */
+export const clearBanner = (id: string) => setBanners((list) => list.filter((b) => b.id !== id));
+
+// "Achamos 2 cópias…" goes once a folder is saved, whatever screen saved it; the crash notice of a
+// port goes once its page (which explains the crash) is open.
+createRoot(() =>
+    createEffect(() => {
+        if (boot()?.settings.gameDir) clearBanner('no-game');
+        const here = page();
+        if (here.name === 'port') clearBanner(`exit:${here.id}`);
+    })
+);
+
+export function dismissBanner(id: string) {
+    if (STANDING.test(id)) dismissed.add(id);
+    setBanners((list) => list.filter((b) => b.id !== id));
+}
+
+export const labOn = () => manifest()?.lab === true;
+
+/** Ports installed in the game folder in use (the key is the folder as the backend stores it), without
+ * the 6M client, which has the Servers page. */
+export const installsHere = (): Record<string, Install> => {
+    const settings = boot()?.settings;
+    if (!settings?.gameDir) return {};
+    const { fastermp: _, ...ports } = settings.installs[settings.gameDir.replace(/[\\/]+$/, '').toLowerCase()] ?? {};
+    return ports;
+};
+export const LAB_SITE = 'https://portwatch-vi.xyz/';
+
+export const portName = (id: string) =>
+    manifest()?.ports.find((p) => p.id === id)?.name ?? (id === 'fastermp' ? '6M' : id);
+
+export async function refreshBoot() {
+    setBoot(await call<Boot>('boot'));
+}
+
+const endProgress = (id: string) =>
+    setProgress((p) => {
+        const next = { ...p };
+        delete next[id];
+        return next;
+    });
+
+/** `quiet`: no "instalado" banner (the automatic update sums every port up in one); errors still show. */
+export async function installPort(id: string, tag: string | null = null, repair = false, quiet = false) {
+    if (progress()[id]) return false;
+    setProgress((p) => ({ ...p, [id]: { id, phase: 'baixando', done: 0, total: null } }));
+    try {
+        const install = await call<{ tag: string }>('port_install', { id, tag, repair });
+        if (!quiet)
+            pushBanner({
+                id: `port-result:${id}`,
+                tone: 'success',
+                text: `${portName(id)} ${install.tag} ${repair ? 'reparado' : 'instalado'}.`
+            });
+        await refreshBoot().catch(() => null);
+        refetchCatalog();
+        return true;
+    } catch (error) {
+        // "Cancelar": the .part stays and the next try goes on from there, so it is no failure.
+        const cancelled = String(error).startsWith('Download cancelado');
+        pushBanner({
+            id: `port-result:${id}`,
+            tone: cancelled ? 'neutral' : 'danger',
+            text: cancelled ? String(error) : `Erro ao instalar ${portName(id)}: ${error}`
+        });
+        return false;
+    } finally {
+        endProgress(id);
+        if (cancelling() === id) setCancelling(null);
+    }
+}
+
+export function cancelInstall(id: string) {
+    if (cancelling()) return;
+    setCancelling(id);
+    call('install_cancel').catch(() => setCancelling(null));
+}
+
+export async function rollbackPort(id: string) {
+    if (progress()[id]) return;
+    setProgress((p) => ({ ...p, [id]: { id, phase: 'instalando', done: 0, total: null } }));
+    try {
+        const install = await call<{ tag: string }>('port_rollback', { id });
+        pushBanner({
+            id: `port-result:${id}`,
+            tone: 'success',
+            text: `${portName(id)} voltou para a ${install.tag}, sem baixar de novo. Fixado nela.`
+        });
+        await refreshBoot().catch(() => null);
+    } catch (error) {
+        pushBanner({ id: `port-result:${id}`, tone: 'danger', text: `Erro ao voltar ${portName(id)}: ${error}` });
+    } finally {
+        endProgress(id);
+    }
+}
+
+/** Deletes the port folder (the backend backs up saves kept inside it first). */
+export async function uninstallPort(id: string) {
+    if (progress()[id]) return;
+    setProgress((p) => ({ ...p, [id]: { id, phase: 'removendo', done: 0, total: null } }));
+    try {
+        const done = await call<{ savesInside: boolean }>('port_uninstall', { id, dry: false });
+        pushBanner({
+            id: `port-result:${id}`,
+            tone: 'success',
+            text: `${portName(id)} desinstalado.${done.savesInside ? ' Os saves que ficavam na pasta dele estão no backup.' : ''}`
+        });
+        await refreshBoot().catch(() => null);
+        refetchCatalog();
+    } catch (error) {
+        pushBanner({ id: `port-result:${id}`, tone: 'danger', text: `Erro ao desinstalar ${portName(id)}: ${error}` });
+    } finally {
+        endProgress(id);
+    }
+}
+
+export async function installRuntimes(id: string, name?: string) {
+    if (runtimeProgress()) return;
+    setRuntimeDone([]);
+    setRuntimeProgress({ id, name: name ?? '', done: 0, total: null, line: null, finished: false });
+    setRuntimeLog({ id, lines: [] });
+    try {
+        await call('runtimes_install', { id, name: name ?? null });
+        pushBanner({ id: `rt-result:${id}`, tone: 'success', text: `Runtimes do ${portName(id)} instalados.` });
+    } catch (error) {
+        pushBanner({ id: `rt-result:${id}`, tone: 'danger', text: `Erro nos runtimes do ${portName(id)}: ${error}` });
+    } finally {
+        setRuntimeProgress(null);
+    }
+}
+
+/** Returns the warning when the port's exe changed since install (nothing was opened). */
+export async function launchPort(id: string, force = false, noMods = false): Promise<string | null> {
+    if (launching() || playing()) return null;
+    setLaunching(id);
+    try {
+        const changed = await call<string | null>('port_launch', { id, force, noMods });
+        if (changed) return changed;
+        clearBanner(`launch:${id}`);
+        setPlaying(id);
+        await refreshBoot().catch(() => null);
+    } catch (error) {
+        pushBanner({ id: `launch:${id}`, tone: 'danger', text: String(error) });
+    } finally {
+        setLaunching(null);
+    }
+    return null;
+}
+
+export const copyText = (text: string, ok: string) =>
+    navigator.clipboard
+        .writeText(text)
+        .then(() => pushBanner({ id: `copy:${ok}`, tone: 'success', text: ok }))
+        .catch(() => pushBanner({ id: 'copy-err', tone: 'danger', text: 'Não foi possível copiar.' }));
+
+export async function updateLauncher() {
+    pushBanner({
+        id: 'launcher-auto',
+        tone: 'primary',
+        text: `Atualizando o launcher para a v${launcherUpdate()}…`,
+        progress: launcherProgress
+    });
+    try {
+        await call('update_install');
+    } catch (error) {
+        dismissBanner('launcher-auto');
+        pushBanner({ id: 'launcher-err', tone: 'danger', text: `Não foi possível atualizar o launcher: ${error}` });
+    } finally {
+        setLauncherProgress(null);
+    }
+}
+
+export async function stopPort() {
+    await call('port_stop').catch((error) => pushBanner({ id: 'stop', tone: 'danger', text: String(error) }));
+    await pollPlaying();
+}
+
+export const [packing, setPacking] = createSignal(false);
+
+export async function packLogs() {
+    if (packing()) return;
+    setPacking(true);
+    try {
+        const path = await call<string>('logs_pack');
+        pushBanner({ id: 'pack', tone: 'success', text: `Logs empacotados, sem seus dados pessoais: ${path}` });
+    } catch (error) {
+        pushBanner({ id: 'pack', tone: 'danger', text: `Não foi possível empacotar os logs: ${error}` });
+    } finally {
+        setPacking(false);
+    }
+}
+
+export const [sessionEnded, setSessionEnded] = createSignal(0);
+
+export const sessionText = (s: Session) =>
+    [
+        `${duration(s.seconds)} de jogo`,
+        s.fps ? `FPS médio ${decimal(s.fps.avg, 0)}` : null,
+        s.crashed ? 'fechou com erro' : null,
+        s.noMods ? 'sem mods' : null
+    ]
+        .filter(Boolean)
+        .join(' · ');
+
+/** Polls the session; when a port closes, sums it up once and explains a crash. */
+async function pollPlaying() {
+    const before = playing();
+    const now = await call<string | null>('playing').catch(() => before);
+    setPlaying(now);
+    if (!before || now) return;
+    setSessionEnded((n) => n + 1);
+    const session = await call<(Session & { report: string | null }) | null>('session_last').catch(() => null);
+    if (session) {
+        const report = session.report;
+        pushBanner({
+            id: `session:${session.port}`,
+            tone: 'neutral',
+            text: `${portName(session.port)}: ${sessionText(session)}.`,
+            action: report ? { label: 'Relatar no PortWatch', run: () => open(report) } : undefined
+        });
+    }
+    const exit = await call<ExitView | null>('port_exit').catch(() => null);
+    if (!exit) return;
+    setLastExit(exit);
+    // The port's page already shows what to do: no banner pointing to it.
+    const here = page();
+    if (here.name === 'port' && here.id === exit.id) return;
+    pushBanner({
+        id: `exit:${exit.id}`,
+        tone: 'danger',
+        text: `${portName(exit.id)} fechou com erro${exit.code ? ` (${exit.code})` : ''}. ${exit.advice?.problem ?? ''}`,
+        action: {
+            label: 'O que fazer',
+            run: () => {
+                clearBanner(`exit:${exit.id}`);
+                setPage({ name: 'port', id: exit.id });
+            }
+        }
+    });
+}
+
+const updatable = (view: PortView): Extract<Resolution, { kind: 'ready' }> | null => {
+    const r = view.resolution;
+    if (r.kind !== 'ready' || r.test || view.pinned || !view.installedPresent || view.install?.tag === r.tag)
+        return null;
+    return r;
+};
+
+export const autoUpdate = () => boot()?.settings.autoUpdate ?? true;
+export const following = () => boot()?.settings.following ?? [];
+
+export async function toggleFollow(id: string) {
+    await call('set_follow', { id, on: !following().includes(id) }).catch((error) =>
+        pushBanner({ id: 'follow-err', tone: 'danger', text: `Não foi possível salvar: ${error}` })
+    );
+    await refreshBoot().catch(() => null);
+}
+
+let checking = false;
+
+/** Ports instalados com versão nova para pegar; nenhum com port aberto ou outra ação em andamento. */
+async function updatesHere() {
+    const found: { id: string; tag: string }[] = [];
+    for (const id of Object.keys(installsHere())) {
+        if (playing() || busy()) return [];
+        const view = await call<PortView>('port_view', { id }).catch(() => null);
+        const ready = view && updatable(view);
+        if (ready) found.push({ id, tag: ready.tag });
+    }
+    return found;
+}
+
+/** Every port of `updatesHere`, one at a time: updated by itself (the setting is on) or a notice with
+ * "Atualizar". Pinned, test, missing and blocked ports are left alone. */
+async function checkInstalled(updates: { id: string; tag: string }[]) {
+    const done: string[] = [];
+    for (const { id, tag } of updates) {
+        if (!autoUpdate()) {
+            pushBanner({
+                id: `port:${id}:${tag}`,
+                tone: 'primary',
+                text: `${portName(id)} ${tag} disponível.`,
+                action: {
+                    label: 'Atualizar',
+                    run: () => {
+                        setPage({ name: 'port', id });
+                        installPort(id);
+                    }
+                }
+            });
+            continue;
+        }
+        if (playing() || busy()) break;
+        pushBanner({ id: `auto:${id}`, tone: 'primary', text: `Atualizando ${portName(id)} para ${tag}…` });
+        if (await installPort(id, null, false, true)) done.push(`${portName(id)} ${tag}`);
+        dismissBanner(`auto:${id}`);
+    }
+    if (done.length)
+        pushBanner({
+            id: 'auto-summary',
+            tone: 'success',
+            text: `Atualizado sozinho: ${done.join(', ')}. Saves e configurações mantidos.`
+        });
+}
+
+/** A followed port got a new version: a banner here (and a Windows notice from the backend when the
+ * launcher is behind other windows). */
+function announceFollowed(released: Released[]) {
+    for (const r of released)
+        pushBanner({
+            id: `follow:${r.id}:${r.tag}`,
+            tone: 'primary',
+            text: `${r.name} ${r.tag} saiu.`,
+            action: {
+                label: 'Ver',
+                run: () => {
+                    clearBanner(`follow:${r.id}:${r.tag}`);
+                    setPage({ name: 'port', id: r.id });
+                }
+            }
+        });
+}
+
+/** Port seguido e instalado com a atualização na fila tem um aviso só: o da atualização, nunca o "saiu" junto. */
+async function refreshPorts() {
+    const released = await call<Released[]>('follow_check').catch(() => [] as Released[]);
+    if (checking) return announceFollowed(released);
+    checking = true;
+    try {
+        const updates = await updatesHere();
+        announceFollowed(released.filter((r) => !updates.some((u) => u.id === r.id)));
+        await checkInstalled(updates);
+    } finally {
+        checking = false;
+    }
+}
+
+async function checkLauncher(auto: boolean) {
+    const version = await call<string | null>('update_check')
+        .then((v) => {
+            setUpdateCheckFailed(false);
+            return v;
+        })
+        .catch(() => {
+            setUpdateCheckFailed(true);
+            return null;
+        });
+    setLauncherUpdate(version);
+    if (!version) return false;
+    if (auto) {
+        pushBanner({
+            id: 'launcher-auto',
+            tone: 'primary',
+            text: `Atualizando o launcher para a v${version}…`,
+            progress: launcherProgress
+        });
+        return call('update_install')
+            .then(() => true)
+            .catch(() => {
+                dismissBanner('launcher-auto');
+                return false;
+            })
+            .finally(() => setLauncherProgress(null));
+    }
+    pushBanner({
+        id: `launcher:${version}`,
+        tone: 'primary',
+        text: `Launcher v${version} disponível.`,
+        action: { label: 'Atualizar', run: updateLauncher }
+    });
+    return false;
+}
+
+async function refreshNews() {
+    const view = await call<{ news: { items: { id: string }[] }; read: string[] }>('news_load', { force: false }).catch(
+        () => null
+    );
+    if (view) setUnread(view.news.items.filter((i) => !view.read.includes(i.id)).length);
+}
+
+export async function start() {
+    onEvent<Progress>('install-progress', (p) => {
+        if (progress()[p.id]) setProgress((all) => ({ ...all, [p.id]: p }));
+    });
+    onEvent<Progress>('update-progress', setLauncherProgress);
+    onEvent<RuntimeProgress>('runtime-progress', (p) => {
+        if (runtimeProgress()?.id !== p.id) return;
+        if (p.finished) {
+            setRuntimeDone((done) => [...done, `${p.id}:${p.name}`]);
+            return;
+        }
+        setRuntimeProgress(p);
+        const line = p.line;
+        if (line)
+            setRuntimeLog((log) => (log?.id === p.id ? { id: p.id, lines: [...log.lines, line].slice(-50) } : log));
+    });
+    // The launcher update is checked beside the boot, never in front of it (a hung network must not
+    // keep the window empty); the port's own auto-update waits for it so both never race.
+    const launcherCheck = checkLauncher(true);
+    let first: Boot;
+    try {
+        first = await call<Boot>('boot');
+    } catch (error) {
+        pushBanner({
+            id: 'boot-err',
+            tone: 'danger',
+            text: `Não foi possível iniciar: ${error}`,
+            action: { label: 'Tentar de novo', run: () => location.reload() }
+        });
+        return;
+    }
+    setBoot(first);
+    setPlaying(first.playing);
+    const installed = Object.values(first.settings.installs).some((ports) => Object.keys(ports).length);
+    if (!first.settings.wizardDone && !installed) setWizardOpen(true);
+    if (first.whatsNew.length) setWhatsNew(first.whatsNew);
+    else if (first.settings.lastSeenVersion !== first.version) call('mark_seen').catch(() => null);
+    const view = await call<ManifestView>('manifest_load', { force: false }).catch(() => null);
+    setManifest(view);
+    if (view?.removedNotice) pushBanner({ id: 'removed', tone: 'danger', text: view.removedNotice });
+    if (!first.settings.gameDir)
+        call<GameCopy[]>('game_detect')
+            .catch(() => [] as GameCopy[])
+            .then((copies) => {
+                if (copies.length === 1) refreshBoot().catch(() => null);
+                else
+                    pushBanner({
+                        id: 'no-game',
+                        tone: 'neutral',
+                        text: copies.length
+                            ? `Achamos ${copies.length} cópias do jogo. Escolha qual usar.`
+                            : 'Não achamos a pasta do jogo.',
+                        action: { label: 'Escolher', run: () => setPage({ name: 'settings' }) }
+                    });
+            });
+    refreshNews();
+    launcherCheck.then((updating) => {
+        if (!updating) refreshPorts();
+    });
+    let last = Date.now();
+    const periodic = () => {
+        last = Date.now();
+        pollPlaying();
+        refreshPorts();
+        checkLauncher(false);
+    };
+    setInterval(periodic, 15 * 60 * 1000);
+    setInterval(pollPlaying, 5000);
+    window.addEventListener('focus', () => Date.now() - last > 5 * 60 * 1000 && periodic());
+}
