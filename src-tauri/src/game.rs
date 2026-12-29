@@ -132,16 +132,16 @@ pub fn choose(picked: &Path) -> Choice {
     if picked.join("Cargo.toml").is_file() && picked.join("crates").is_dir() {
         return Choice {
             dir: None,
-            message: Some("Essa pasta é o código-fonte de um port, não o jogo. Escolha a pasta do jogo.".into()),
+            message: Some(tr!("Essa pasta é o código-fonte de um port, não o jogo. Escolha a pasta do jogo.")),
         };
     }
     if let Some(dir) = find_below(picked, 2) {
         return found(dir, None);
     }
     if let Some(dir) = picked.ancestors().skip(1).take(2).find(|d| is_game_dir(d)) {
-        return found(dir.into(), Some("Essa pasta fica dentro da pasta do jogo. Usamos a pasta do jogo.".into()));
+        return found(dir.into(), Some(tr!("Essa pasta fica dentro da pasta do jogo. Usamos a pasta do jogo.")));
     }
-    Choice { dir: None, message: Some("Não achamos o game_scarlett_master.exe nessa pasta.".into()) }
+    Choice { dir: None, message: Some(tr!("Não achamos o game_scarlett_master.exe nessa pasta.")) }
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -202,38 +202,38 @@ pub fn check(dir: &Path) -> Vec<Issue> {
     let mut issues = Vec::new();
     let mut push = |blocking, text: String| issues.push(Issue { blocking, text });
     if !is_game_dir(dir) {
-        push(true, "A pasta do jogo não tem o game_scarlett_master.exe.".into());
+        push(true, tr!("A pasta do jogo não tem o game_scarlett_master.exe."));
         return issues;
     }
     let missing: Vec<&str> = REQUIRED.iter().copied().filter(|f| !dir.join(f).is_file()).collect();
     let missing_rpf = missing.iter().any(|f| f.ends_with(".rpf"));
     if !missing.is_empty() {
-        push(true, format!("Faltam arquivos na pasta do jogo: {}.", missing.join(", ")));
+        push(true, tr!("Faltam arquivos na pasta do jogo: {files}.", files = missing.join(", ")));
     }
     for dll in REQUIRED.iter().filter(|f| f.ends_with(".dll")) {
         if starts_with(&dir.join(dll), b"MZ") == Some(false) {
-            push(true, format!("{dll} está estragado (comum depois do antivírus). Restaure o arquivo original."));
+            push(true, tr!("{dll} está estragado (comum depois do antivírus). Restaure o arquivo original.", dll = dll));
         }
     }
     if starts_with(&dir.join("data.rpf"), b"9FPR") == Some(true) && starts_with(&dir.join("appdata0.rpf"), b"9FPR") != Some(true) {
-        push(true, "O appdata0.rpf está faltando ou com cabeçalho diferente do data.rpf. O jogo fecha ao abrir.".into());
+        push(true, tr!("O appdata0.rpf está faltando ou com cabeçalho diferente do data.rpf. O jogo fecha ao abrir."));
     }
     if missing_rpf {
         let here = files(dir);
         if here.iter().any(|f| PARTIAL.contains(&ext(f).as_str())) {
-            push(true, "Há um download pela metade na pasta do jogo. Termine o download.".into());
+            push(true, tr!("Há um download pela metade na pasta do jogo. Termine o download."));
         } else if here.iter().any(|f| ARCHIVES.contains(&ext(f).as_str())) {
-            push(true, "Há um arquivo compactado na pasta do jogo. Extraia aqui.".into());
+            push(true, tr!("Há um arquivo compactado na pasta do jogo. Extraia aqui."));
         } else if let Some(other) = rpf_nearby(dir) {
-            push(true, format!("Os .rpf estão em {}. Mova os .rpf ou escolha a outra pasta.", other.display()));
+            push(true, tr!("Os .rpf estão em {path}. Mova os .rpf ou escolha a outra pasta.", path = other.display()));
         }
     }
     if in_onedrive(dir) {
-        push(false, "A pasta do jogo está dentro do OneDrive. Isso costuma dar problema; prefira outra pasta.".into());
+        push(false, tr!("A pasta do jogo está dentro do OneDrive. Isso costuma dar problema; prefira outra pasta."));
     }
     let cloud = files(dir).iter().filter(|f| ext(f) == "rpf" && cloud_only(f)).count();
     if cloud > 0 {
-        push(true, format!("{cloud} arquivo(s) .rpf estão só na nuvem. Marque \"Manter sempre neste dispositivo\"."));
+        push(true, tr!("{cloud} arquivo(s) .rpf estão só na nuvem. Marque \"Manter sempre neste dispositivo\".", cloud = cloud));
     }
     issues
 }

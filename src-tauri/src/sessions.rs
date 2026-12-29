@@ -20,22 +20,48 @@ pub struct Session {
     /// Mods and options it started with, to tell what changed after a crash.
     #[serde(default)]
     pub setup: Option<crate::since::Setup>,
+    /// Peak video memory the port reported, in MB.
+    #[serde(default)]
+    pub vram_mb: Option<u64>,
+    /// Peak memory of the port's processes, measured by the launcher, in MB.
+    #[serde(default)]
+    pub ram_mb: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Fps {
     pub avg: f64,
-    /// Needs every frame; the ports' log only gives 200-frame windows, so it stays empty for now.
+    /// 1% lows are estimates: the ports' log only gives percentiles per 200-frame window.
     pub low1: Option<f64>,
+    #[serde(default)]
+    pub low5: Option<f64>,
+    /// Longest time between two frames, in ms.
+    #[serde(default)]
+    pub worst_ms: Option<f64>,
     pub samples: usize,
 }
 
-/// Average FPS from the lines the larp-family runtimes print every ~200 frames
-/// ("40.0 fps, 25.0 ms/frame (...)"; Revive docs/BENCHMARKING.md L96-97). Every window has the
-/// same frame count, so the session average is 1000 / mean(ms per frame), not the mean of the fps.
-/// `None` with fewer than 3 windows: a short session or a port that prints nothing.
-pub fn fps_from_log(text: &str) -> Option<Fps> {
+/// The first windows are mostly loading: left out when at least 3 remain.
+fn after_loading<T>(windows: &[T]) -> &[T] {
+    &windows[if windows.len() >= 5 { 2 } else { 0 }..]
+}
+
+/// The number right after `label`.
+fn after(line: &str, label: &str) -> Option<f64> {
+    let rest = line.split_once(label)?.1.trim_start();
+    rest[..rest.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(rest.len())].parse().ok()
+}
+
+/// FPS and peak video memory (MB) from the lines the larp-family runtimes print every ~200 frames.
+///
+/// Average: from "40.0 fps, 25.0 ms/frame (...)". Every window has the same frame count, so it is
+/// 1000 / mean(ms per frame), not the mean of the fps. `None` with fewer than 3 windows.
+///
+/// Lows: from "times between presents over 200 frames: ... 95th percentile 32.0, 99th 36.0, longest 41.0".
+/// 1% low is about 1000 / (mean of the 99th percentiles, weighted by frames); 5% low the same with
+/// the 95th. Frames made by frame generation are not in these lines.
+pub fn from_log(text: &str) -> (Option<Fps>, Option<u64>) {
     let ms: Vec<f64> = text
         .lines()
         .filter_map(|line| {
@@ -45,7 +71,31 @@ pub fn fps_from_log(text: &str) -> Option<Fps> {
             (fps > 0.0 && ms > 0.0 && ms < 10_000.0).then_some(ms)
         })
         .collect();
-    (ms.len() >= 3).then(|| Fps { avg: 1000.0 / (ms.iter().sum::<f64>() / ms.len() as f64), low1: None, samples: ms.len() })
+    // (frames, 95th, 99th, longest)
+    let presents: Vec<(f64, f64, f64, f64)> = text
+        .lines()
+        .filter_map(|line| {
+            let line = line.split_once("times between presents over ")?.1;
+            // Only the first part: after ";" the same words talk about the change between frames.
+            let line = line.split(';').next()?;
+            let w = (after(line, "")?, after(line, "95th percentile ")?, after(line, "99th ")?, after(line, "longest ")?);
+            (w.0 > 0.0 && w.1 > 0.0 && w.2 > 0.0).then_some(w)
+        })
+        .collect();
+    let ms = after_loading(&ms);
+    let presents = after_loading(&presents);
+    let frames: f64 = presents.iter().map(|w| w.0).sum();
+    let low = |pick: fn(&(f64, f64, f64, f64)) -> f64| (frames > 0.0).then(|| 1000.0 * frames / presents.iter().map(|w| w.0 * pick(w)).sum::<f64>());
+    let fps = (ms.len() >= 3).then(|| Fps {
+        avg: 1000.0 / (ms.iter().sum::<f64>() / ms.len() as f64),
+        low1: low(|w| w.2),
+        low5: low(|w| w.1),
+        worst_ms: presents.iter().map(|w| w.3).reduce(f64::max),
+        samples: ms.len(),
+    });
+    // "card memory, the system's count: the card's own in use 6144 MB of a budget of 10240 MB, ..."
+    let vram = text.lines().filter_map(|l| after(l.split_once("card memory")?.1, "the card's own in use ")).map(|v| v as u64).max();
+    (fps, vram)
 }
 
 const KEEP: usize = 20;
@@ -135,9 +185,11 @@ mod tests {
             code,
             stopped: false,
             crashed: crashed(code, false),
-            fps: fps.map(|avg| Fps { avg, low1: None, samples: 10 }),
+            fps: fps.map(|avg| Fps { avg, low1: None, low5: None, worst_ms: None, samples: 10 }),
             no_mods: false,
             setup: None,
+            vram_mb: None,
+            ram_mb: None,
         }
     }
 
@@ -148,12 +200,38 @@ mod tests {
             2026-12-19T10:00:10Z INFO vx_gpu::host: 20.0 fps, 50.0 ms/frame (gpu 40.0), 8100 draws/frame\n\
             noise fps, abc ms/frame\n\
             2026-12-19T10:00:20Z INFO vx_gpu::host: 40.0 fps, 25.0 ms/frame (gpu 20.1)\n";
-        let f = fps_from_log(log).unwrap();
+        let f = from_log(log).0.unwrap();
         assert_eq!(f.samples, 3);
         assert!((f.avg - 30.0).abs() < 1e-9, "1000 / mean(25, 50, 25) = 30, not the mean of the fps (33.3)");
         assert_eq!(f.low1, None);
-        assert_eq!(fps_from_log("1.0 fps, 1000.0 ms/frame\n2.0 fps, 500 ms/frame"), None, "too few windows");
-        assert_eq!(fps_from_log(""), None);
+        assert_eq!(from_log("1.0 fps, 1000.0 ms/frame\n2.0 fps, 500 ms/frame").0, None, "too few windows");
+        assert_eq!(from_log(""), (None, None));
+    }
+
+    // Literal lines from the port's docs (the values there are made up by the author).
+    const PRESENTS: &str = "INFO vx_gpu::host: times between presents over 200 frames: shortest 19.0 ms, median 24.5, 95th percentile 32.0, 99th 36.0, longest 41.0; change from one to the next: median 1.5 ms, 95th percentile 4.5, largest 14.0";
+    const FRAME: &str = "INFO vx_gpu::host: 40.0 fps, 25.0 ms/frame (5.0 ms preparing: copies 0.4 ms 2.0 MB; 6.0 ms on the GPU; 0.2 ms copying back 1.0 MB), 8200 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; the card about 75% busy";
+    const MEMORY: &str = "INFO vx_gpu::host:   card memory, the system's count: the card's own in use 6144 MB of a budget of 10240 MB, the PC's shared with the card in use 256 MB of 16384 MB";
+
+    #[test]
+    fn lows_worst_frame_and_video_memory_from_the_documented_lines() {
+        let window = format!("{PRESENTS}\n{FRAME}\n{MEMORY}\n");
+        let (fps, vram) = from_log(&window.repeat(3).replace("vx_gpu", "larp_gpu"));
+        let fps = fps.unwrap();
+        assert_eq!(vram, Some(6144));
+        assert!((fps.low1.unwrap() - 1000.0 / 36.0).abs() < 1e-9 && (fps.low5.unwrap() - 31.25).abs() < 1e-9);
+        assert_eq!((fps.worst_ms, fps.samples), (Some(41.0), 3));
+        // Two loading windows (slow, one huge stall) are left out once there are enough others.
+        let loading = window.replace("25.0 ms/frame", "250.0 ms/frame").replace("longest 41.0", "longest 900.0").replace("in use 6144", "in use 7000").repeat(2);
+        let (fps, vram) = from_log(&format!("{loading}{}", window.repeat(3)));
+        let fps = fps.unwrap();
+        assert!((fps.avg - 40.0).abs() < 1e-9);
+        assert_eq!((fps.worst_ms, fps.samples, vram), (Some(41.0), 3, Some(7000)), "the memory peak counts from the start");
+        // Without the percentile line the average still comes out, with no lows.
+        let only = from_log(&FRAME.lines().cycle().take(3).collect::<Vec<_>>().join("\n")).0.unwrap();
+        assert_eq!((only.low1, only.low5, only.worst_ms), (None, None, None));
+        let old: Session = serde_json::from_str(r#"{"port":"a","tag":"v1","start":0,"seconds":1,"code":0,"stopped":false,"crashed":false,"fps":{"avg":30.0,"low1":null,"samples":3}}"#).unwrap();
+        assert_eq!((old.vram_mb, old.ram_mb, old.fps.unwrap().low5), (None, None, None), "old sessions still open");
     }
 
     #[test]

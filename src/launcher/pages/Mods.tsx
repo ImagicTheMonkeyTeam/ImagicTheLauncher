@@ -21,17 +21,18 @@ import type { Mod, ModPreview, ModRelease, ModsView } from '@/launcher/types';
 import { call, open, reason, settled } from '@/lib/api';
 import { day } from '@/lib/format';
 import { keepScroll } from '@/lib/hooks';
+import { Rich, t } from '@/lib/i18n';
 
 const CATEGORIES = [
-    { value: 'all', label: 'Todos' },
-    { value: 'fun', label: 'Diversão' },
-    { value: 'menus', label: 'Menus' },
-    { value: 'launchers', label: 'Launchers' },
-    { value: 'multiplayer', label: 'Multiplayer' },
-    { value: 'hooks', label: 'Hooks' },
-    { value: 'fixes', label: 'Correções' },
-    { value: 'graphics', label: 'Gráficos' },
-    { value: 'other', label: 'Outros' }
+    { value: 'all', label: /* t */ 'Todos' },
+    { value: 'fun', label: /* t */ 'Diversão' },
+    { value: 'menus', label: /* t */ 'Menus' },
+    { value: 'launchers', label: /* t */ 'Launchers' },
+    { value: 'multiplayer', label: /* t */ 'Multiplayer' },
+    { value: 'hooks', label: /* t */ 'Hooks' },
+    { value: 'fixes', label: /* t */ 'Correções' },
+    { value: 'graphics', label: /* t */ 'Gráficos' },
+    { value: 'other', label: /* t */ 'Outros' }
 ];
 
 // Kept across pages: opening a port and coming back keeps the category and the target port.
@@ -82,7 +83,7 @@ export function Mods() {
             pushBanner({
                 id: `mod:${mod.id}`,
                 tone: 'success',
-                text: remove ? `${mod.name} removido.` : `${mod.name} instalado.`
+                text: remove ? t('{name} removido.', { name: mod.name }) : t('{name} instalado.', { name: mod.name })
             });
             setForce({ force: false });
         } catch (error) {
@@ -96,8 +97,8 @@ export function Mods() {
         <section class="flex min-h-0 flex-1 animate-appear flex-col gap-5">
             <PageHeader
                 icon={pkg}
-                title="Mods"
-                subtitle="Mods do PortWatch, baixados da release oficial do autor"
+                title={t('Mods')}
+                subtitle={t('Mods do PortWatch, baixados da release oficial do autor')}
                 actions={
                     <div class="flex gap-3">
                         <InstallFromFile onDone={() => setForce({ force: false })} />
@@ -105,11 +106,11 @@ export function Mods() {
                             kind="outline"
                             square
                             disabled={view.loading}
-                            title="Recarregar os mods"
+                            title={t('Recarregar os mods')}
                             onClick={() => setForce({ force: true })}
                         >
                             <Glyph svg={reload} class={`size-4 ${view.loading ? 'animate-spin' : ''}`} />
-                            <span class="sr-only">Recarregar</span>
+                            <span class="sr-only">{t('Recarregar')}</span>
                         </Button>
                     </div>
                 }
@@ -117,27 +118,35 @@ export function Mods() {
             <Switch>
                 <Match when={view.state === 'errored'}>
                     <div class="flex flex-1 flex-col items-center justify-center">
-                        <Placeholder icon={alert} title="Não foi possível carregar os mods" text={reason(view.error)} />
+                        <Placeholder
+                            icon={alert}
+                            title={t('Não foi possível carregar os mods')}
+                            text={reason(view.error)}
+                        />
                         <Button kind="outline" onClick={() => setForce({ force: true })}>
-                            Tentar de novo
+                            {t('Tentar de novo')}
                         </Button>
                     </div>
                 </Match>
                 <Match when={!settled(view)}>
-                    <Placeholder class="flex-1" icon={hourglass} title="Carregando os mods…" />
+                    <Placeholder class="flex-1" icon={hourglass} title={t('Carregando os mods…')} />
                 </Match>
                 <Match when={settled(view)}>
                     {(v) => (
                         <>
                             <div class="flex shrink-0 flex-wrap items-center justify-between gap-3">
-                                <Segmented items={CATEGORIES} active={category()} onSelect={setCategory} />
+                                <Segmented
+                                    items={CATEGORIES.map((c) => ({ value: c.value, label: t(c.label) }))}
+                                    active={category()}
+                                    onSelect={setCategory}
+                                />
                                 <Show
                                     when={ports().length > 1}
                                     fallback={
                                         <span class="text-xs text-soft">
                                             {port()
-                                                ? `Instala no ${ports()[0].name}`
-                                                : 'Instale um port com pasta de mods para instalar mods por aqui'}
+                                                ? t('Instala no {name}', { name: ports()[0].name })
+                                                : t('Instale um port com pasta de mods para instalar mods por aqui')}
                                         </span>
                                     }
                                 >
@@ -149,11 +158,17 @@ export function Mods() {
                                 </Show>
                             </div>
                             <Show when={v().stale}>
-                                <Note>Dados de {day(new Date(v().saved * 1000).toISOString())}, sem conexão.</Note>
+                                <Note>
+                                    {t('Dados de {date}, sem conexão.', {
+                                        date: day(new Date(v().saved * 1000).toISOString())
+                                    })}
+                                </Note>
                             </Show>
                             <Show
                                 when={list().length}
-                                fallback={<Placeholder class="flex-1" icon={pkg} title="Nenhum mod nesta categoria" />}
+                                fallback={
+                                    <Placeholder class="flex-1" icon={pkg} title={t('Nenhum mod nesta categoria')} />
+                                }
                             >
                                 <div
                                     ref={keepScroll('mods')}
@@ -186,8 +201,11 @@ export function Mods() {
                             </Show>
                             <footer class="flex shrink-0 items-center gap-4 text-xs text-soft">
                                 <span class="flex-1">
-                                    Atualizado em {day(v().updated)} · {v().mods.length} mods
-                                    {releases.error ? ' · versões indisponíveis agora' : ''}
+                                    {t('Atualizado em {date} · {n} mods', {
+                                        date: day(v().updated),
+                                        n: v().mods.length
+                                    })}
+                                    {releases.error ? ` · ${t('versões indisponíveis agora')}` : ''}
                                 </span>
                                 <LabCredit href={`${LAB_SITE}mods/`} />
                             </footer>
@@ -198,12 +216,12 @@ export function Mods() {
             <Show when={removing()}>
                 {(mod) => (
                     <Modal
-                        title={`Remover ${mod().name}?`}
+                        title={t('Remover {name}?', { name: mod().name })}
                         onClose={() => setRemoving(null)}
                         actions={
                             <>
                                 <Button kind="outline" onClick={() => setRemoving(null)}>
-                                    Cancelar
+                                    {t('Cancelar')}
                                 </Button>
                                 <Button
                                     kind="danger"
@@ -214,14 +232,15 @@ export function Mods() {
                                         act(m, true);
                                     }}
                                 >
-                                    Remover
+                                    {t('Remover')}
                                 </Button>
                             </>
                         }
                     >
                         <p>
-                            O arquivo do mod sai da pasta de mods do {portName(port() ?? '')}. Dá para instalar de novo
-                            depois.
+                            {t('O arquivo do mod sai da pasta de mods do {name}. Dá para instalar de novo depois.', {
+                                name: portName(port() ?? '')
+                            })}
                         </p>
                     </Modal>
                 )}
@@ -229,12 +248,12 @@ export function Mods() {
             <Show when={preview()}>
                 {(p) => (
                     <Modal
-                        title={`Instalar ${p().mod.name}`}
+                        title={t('Instalar {name}', { name: p().mod.name })}
                         onClose={() => setPreview(null)}
                         actions={
                             <>
                                 <Button kind="outline" onClick={() => setPreview(null)}>
-                                    Cancelar
+                                    {t('Cancelar')}
                                 </Button>
                                 <Button
                                     kind={p().data.compat.verdict === 'broken' ? 'danger' : 'solid'}
@@ -245,7 +264,7 @@ export function Mods() {
                                         act(mod, false);
                                     }}
                                 >
-                                    {p().data.compat.verdict === 'works' ? 'Instalar' : 'Instalar mesmo assim'}
+                                    {p().data.compat.verdict === 'works' ? t('Instalar') : t('Instalar mesmo assim')}
                                 </Button>
                             </>
                         }
@@ -254,22 +273,25 @@ export function Mods() {
                             {compatText(p().data.compat, portName(p().data.compat.port))}
                         </p>
                         <div class="flex flex-col gap-1">
-                            <span>Arquivo baixado da release oficial do autor e gravado em:</span>
+                            <span>{t('Arquivo baixado da release oficial do autor e gravado em:')}</span>
                             <code class="well rounded-field px-3 py-2 font-mono text-xs break-all text-ink">
                                 {p().data.dest}
                             </code>
                             <Show when={p().data.replaces}>
-                                <span>Já existe um arquivo com esse nome: ele é substituído.</span>
+                                <span>{t('Já existe um arquivo com esse nome: ele é substituído.')}</span>
                             </Show>
-                            <Show when={p().data.removes}>{(old) => <span>A versão anterior sai: {old()}</span>}</Show>
+                            <Show when={p().data.removes}>
+                                {(old) => <span>{t('A versão anterior sai: {file}', { file: old() })}</span>}
+                            </Show>
                         </div>
                         <Show when={p().data.unverified}>
                             <p>
-                                Não verificado: o site deste mod não publica o SHA-256, então só o tamanho informado
-                                pelo servidor é conferido.
+                                {t(
+                                    'Não verificado: o site deste mod não publica o SHA-256, então só o tamanho informado pelo servidor é conferido.'
+                                )}
                             </p>
                         </Show>
-                        <Show when={p().data.note}>{(note) => <p>{note()}</p>}</Show>
+                        <Show when={p().data.note}>{(note) => <p>{t(note())}</p>}</Show>
                     </Modal>
                 )}
             </Show>
@@ -317,20 +339,20 @@ function ModCard(props: {
             <div class="flex items-center gap-2">
                 <h2 class="min-w-0 flex-1 truncate text-base heading">{m().name}</h2>
                 <Show when={props.view.pick === m().id}>
-                    <Tag>Destaque</Tag>
+                    <Tag>{t('Destaque')}</Tag>
                 </Show>
                 <Show when={installed()}>{(i) => <Tag tone="ok">{i().tag}</Tag>}</Show>
                 <Show when={m().archived}>
-                    <Tag tone="plain">Arquivado</Tag>
+                    <Tag tone="plain">{t('Arquivado')}</Tag>
                 </Show>
             </div>
-            <p class="line-clamp-2 min-h-10 text-sm text-soft">{m().lead || 'Sem descrição.'}</p>
+            <p class="line-clamp-2 min-h-10 text-sm text-soft">{m().lead || t('Sem descrição.')}</p>
             <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-soft tabular-nums">
-                <span class="flex items-center gap-1.5" title="Curtidas no PortWatch">
+                <span class="flex items-center gap-1.5" title={t('Curtidas no PortWatch')}>
                     <Glyph svg={favourite} class="size-3.5 text-soft" />
                     {m().likes}
                 </span>
-                <span class="flex items-center gap-1.5" title="Estrelas no GitHub">
+                <span class="flex items-center gap-1.5" title={t('Estrelas no GitHub')}>
                     <Glyph svg={star} class="size-3.5 text-warn" />
                     {m().stars}
                 </span>
@@ -350,7 +372,11 @@ function ModCard(props: {
                                     'text-ok border-ok/40': w.yes / w.n >= 0.5,
                                     'text-soft border-line': w.yes / w.n < 0.5
                                 }}
-                                title={`Funciona no ${w.name}: ${w.yes} de ${w.n} votos`}
+                                title={t('Funciona no {name}: {yes} de {n} votos', {
+                                    name: w.name,
+                                    yes: w.yes,
+                                    n: w.n
+                                })}
                             >
                                 {w.name} {w.yes}/{w.n}
                             </span>
@@ -361,10 +387,25 @@ function ModCard(props: {
             <Show when={declared()}>
                 {(r) => (
                     <p class="text-xs text-soft">
-                        O autor diz que funciona em:{' '}
-                        <span class="text-ink">{r().ports.slice(0, 6).map(portName).join(', ')}</span>
-                        {r().ports.length > 6 ? ` e mais ${r().ports.length - 6}` : ''}
-                        {r().version !== latest() ? ` (na ${r().version})` : ''}
+                        <Rich
+                            text={
+                                r().version !== latest()
+                                    ? t('O autor diz que funciona em: {ports} (na {version})', { version: r().version })
+                                    : t('O autor diz que funciona em: {ports}')
+                            }
+                            parts={{
+                                ports: () => {
+                                    const names = () => r().ports.slice(0, 6).map(portName).join(', ');
+                                    return (
+                                        <span class="text-ink">
+                                            {r().ports.length > 6
+                                                ? t('{list} e mais {n}', { list: names(), n: r().ports.length - 6 })
+                                                : names()}
+                                        </span>
+                                    );
+                                }
+                            }}
+                        />
                     </p>
                 )}
             </Show>
@@ -381,7 +422,7 @@ function ModCard(props: {
                                 <Show when={r.url}>
                                     {(url) => (
                                         <button type="button" class="link" onClick={() => open(url())}>
-                                            Notas
+                                            {t('Notas')}
                                         </button>
                                     )}
                                 </Show>
@@ -390,34 +431,38 @@ function ModCard(props: {
                     </For>
                 </ul>
             </Show>
-            <Show when={entry()?.note}>{(note) => <p class="text-xs text-soft">{note()}</p>}</Show>
+            <Show when={entry()?.note}>{(note) => <p class="text-xs text-soft">{t(note())}</p>}</Show>
             <div class="mt-auto flex flex-wrap justify-end gap-2">
                 <Show when={props.releases.length > 1}>
                     <Button kind="outline" onClick={() => setShowVersions(!showVersions())}>
-                        {showVersions() ? 'Esconder versões' : `Versões (${props.releases.length})`}
+                        {showVersions() ? t('Esconder versões') : t('Versões ({n})', { n: props.releases.length })}
                     </Button>
                 </Show>
                 <Show when={m().url}>
                     {(url) => (
                         <Button kind="outline" onClick={() => open(url())}>
-                            {url().startsWith('https://github.com/') ? 'Ver no GitHub' : 'Ver na página do autor'}
+                            {url().startsWith('https://github.com/') ? t('Ver no GitHub') : t('Ver na página do autor')}
                         </Button>
                     )}
                 </Show>
                 <Show when={entry() && props.port && !props.fits && !installed()}>
                     <span class="mr-auto self-center text-xs text-soft">
-                        O {portName(props.port ?? '')} não carrega este tipo de mod.
+                        {t('O {name} não carrega este tipo de mod.', { name: portName(props.port ?? '') })}
                     </span>
                 </Show>
                 <Show when={entry() && props.port}>
                     <Show when={installed()}>
                         <Button kind="danger" disabled={props.locked} onClick={() => props.onAct(true)}>
-                            {props.busy?.remove ? 'Removendo…' : 'Remover'}
+                            {props.busy?.remove ? t('Removendo…') : t('Remover')}
                         </Button>
                     </Show>
                     <Show when={props.fits && (!installed() || outdated())}>
                         <Button disabled={props.locked} onClick={() => props.onAct(false)}>
-                            {props.busy && !props.busy.remove ? 'Instalando…' : outdated() ? 'Atualizar' : 'Instalar'}
+                            {props.busy && !props.busy.remove
+                                ? t('Instalando…')
+                                : outdated()
+                                  ? t('Atualizar')
+                                  : t('Instalar')}
                         </Button>
                     </Show>
                 </Show>

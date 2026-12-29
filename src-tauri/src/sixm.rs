@@ -42,12 +42,12 @@ pub fn download_client() -> reqwest::Client {
 }
 
 async fn small(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
-    let offline = || "Não foi possível conectar a fastermp.app. Verifique sua internet.".to_string();
+    let offline = || tr!("Não foi possível conectar a fastermp.app. Verifique sua internet.");
     let response = http.get(url).send().await.map_err(|_| offline())?;
     if !response.status().is_success() {
-        return Err(format!("O site oficial do 6M respondeu HTTP {}. Tente de novo mais tarde.", response.status().as_u16()));
+        return Err(tr!("O site oficial do 6M respondeu HTTP {status}. Tente de novo mais tarde.", status = response.status().as_u16()));
     }
-    let odd = || "Resposta inesperada do site oficial do 6M.".to_string();
+    let odd = || tr!("Resposta inesperada do site oficial do 6M.");
     if response.content_length().is_some_and(|n| n > 64 << 10) {
         return Err(odd());
     }
@@ -70,17 +70,17 @@ pub fn build_of(tag: &str) -> Option<u64> {
 /// Refuses a build older than the one installed (the site going back would be a downgrade nobody chose).
 pub fn not_older(installed: Option<&str>, offered: u64) -> Result<(), String> {
     match installed.and_then(build_of) {
-        Some(have) if offered < have => Err(format!("O site oficial do 6M oferece o build {offered}, mais antigo que o instalado ({have}). Instalação recusada.")),
+        Some(have) if offered < have => Err(tr!("O site oficial do 6M oferece o build {offered}, mais antigo que o instalado ({have}). Instalação recusada.", offered = offered, have = have)),
         _ => Ok(()),
     }
 }
 
 /// What to install now. Read fresh every time, and refused without a published SHA-256 for the ZIP.
 pub async fn pick(http: &reqwest::Client, site: &str) -> Result<Picked, String> {
-    let build = build(&small(http, &update_url(site)).await?).ok_or("O site oficial do 6M não informou a versão.")?;
+    let build = build(&small(http, &update_url(site)).await?).ok_or_else(|| tr!("O site oficial do 6M não informou a versão."))?;
     let sums = small(http, &format!("{site}/downloads/SHA256SUMS.txt")).await?;
     let sha256 = crate::github::sha_from_sums(&String::from_utf8_lossy(&sums), ASSET)
-        .ok_or("O site oficial do 6M não publicou o SHA-256 do pacote. Instalação recusada.")?;
+        .ok_or_else(|| tr!("O site oficial do 6M não publicou o SHA-256 do pacote. Instalação recusada."))?;
     Ok(Picked {
         tag: tag(build),
         title: tag(build),

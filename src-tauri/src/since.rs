@@ -97,7 +97,7 @@ mod tests {
     }
 
     fn session(tag: &str, seconds: u64, code: std::option::Option<i32>, setup: Setup) -> Session {
-        Session { port: "p".into(), tag: tag.into(), start: 0, seconds, code, stopped: false, crashed: crate::sessions::crashed(code, false), fps: None, no_mods: false, setup: Some(setup) }
+        Session { port: "p".into(), tag: tag.into(), start: 0, seconds, code, stopped: false, crashed: crate::sessions::crashed(code, false), fps: None, no_mods: false, setup: Some(setup), vram_mb: None, ram_mb: None }
     }
 
     #[test]

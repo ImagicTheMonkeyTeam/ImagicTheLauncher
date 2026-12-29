@@ -143,6 +143,45 @@ impl Job {
         ok.map(|_| info.ActiveProcesses).unwrap_or(0)
     }
 
+    /// Closing the launcher ends everything in the job.
+    pub fn kill_on_close(&self) -> bool {
+        use windows::Win32::System::JobObjects::{JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = std::mem::size_of_val(&info) as u32;
+        unsafe { SetInformationJobObject(self.0, JobObjectExtendedLimitInformation, &info as *const _ as *const _, size).is_ok() }
+    }
+
+    /// Physical memory in use by every process in the job right now, in bytes.
+    pub fn working_set(&self) -> u64 {
+        use windows::Win32::System::JobObjects::{JobObjectBasicProcessIdList, QueryInformationJobObject};
+        use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        // JOBOBJECT_BASIC_PROCESS_ID_LIST with room for 256 ids: two u32 counts, then the ids.
+        #[repr(C)]
+        struct Ids {
+            assigned: u32,
+            listed: u32,
+            ids: [usize; 256],
+        }
+        let mut list = Ids { assigned: 0, listed: 0, ids: [0; 256] };
+        let size = std::mem::size_of::<Ids>() as u32;
+        if unsafe { QueryInformationJobObject(Some(self.0), JobObjectBasicProcessIdList, &mut list as *mut _ as *mut _, size, None) }.is_err() {
+            return 0;
+        }
+        list.ids
+            .iter()
+            .take(list.listed as usize)
+            .filter_map(|&id| unsafe {
+                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id as u32).ok()?;
+                let mut memory = PROCESS_MEMORY_COUNTERS::default();
+                let ok = K32GetProcessMemoryInfo(process, &mut memory, std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32).as_bool();
+                let _ = windows::Win32::Foundation::CloseHandle(process);
+                ok.then_some(memory.WorkingSetSize as u64)
+            })
+            .sum()
+    }
+
     pub fn terminate(&self) -> bool {
         unsafe { windows::Win32::System::JobObjects::TerminateJobObject(self.0, 1).is_ok() }
     }
@@ -169,6 +208,12 @@ impl Job {
     pub fn active(&self) -> u32 {
         0
     }
+    pub fn kill_on_close(&self) -> bool {
+        false
+    }
+    pub fn working_set(&self) -> u64 {
+        0
+    }
     pub fn terminate(&self) -> bool {
         false
     }
@@ -180,8 +225,8 @@ pub fn exe_changed(exe: &Path, recorded: Option<&str>) -> Option<String> {
     let recorded = recorded?;
     match crate::install::sha256_file(exe) {
         Ok(now) if now.eq_ignore_ascii_case(recorded) => None,
-        Ok(_) => Some("O executável do port mudou desde a instalação (antivírus, outro programa ou uma cópia por cima). Repare para baixar de novo da release oficial e conferir.".into()),
-        Err(_) => Some("O executável do port sumiu ou não abre (o antivírus pode ter apagado). Repare para baixar de novo da release oficial.".into()),
+        Ok(_) => Some(tr!("O executável do port mudou desde a instalação (antivírus, outro programa ou uma cópia por cima). Repare para baixar de novo da release oficial e conferir.")),
+        Err(_) => Some(tr!("O executável do port sumiu ou não abre (o antivírus pode ter apagado). Repare para baixar de novo da release oficial.")),
     }
 }
 
@@ -191,14 +236,17 @@ pub fn files_changed(port_dir: &Path) -> Option<String> {
     let changed = crate::install::changed_binaries(port_dir);
     (!changed.is_empty()).then(|| {
         let shown: Vec<&str> = changed.iter().take(3).map(String::as_str).collect();
-        let more = if changed.len() > 3 { format!(" e mais {}", changed.len() - 3) } else { String::new() };
-        format!("Arquivos do port mudaram desde a instalação ({}{more}): antivírus, outro programa ou uma cópia por cima. Repare para baixar de novo da release oficial e conferir.", shown.join(", "))
+        let mut files = shown.join(", ");
+        if changed.len() > 3 {
+            files = tr!("{files} e mais {count}", files = files, count = changed.len() - 3);
+        }
+        tr!("Arquivos do port mudaram desde a instalação ({files}): antivírus, outro programa ou uma cópia por cima. Repare para baixar de novo da release oficial e conferir.", files = files)
     })
 }
 
 pub fn spawn(plan: &Plan, log: &Path) -> Result<(std::process::Child, Option<Job>), String> {
     if !plan.exe.is_file() {
-        return Err("O executável do port não foi encontrado. Instale de novo.".into());
+        return Err(tr!("O executável do port não foi encontrado. Instale de novo."));
     }
     for dir in &plan.create {
         let _ = std::fs::create_dir_all(dir);
@@ -258,6 +306,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(job.active() >= 2, "cmd and ping (and the console host) are all in the job");
+        assert!(job.working_set() > 1 << 20, "memory of the whole tree");
         assert!(job.terminate());
         child.wait().unwrap();
         let start = std::time::Instant::now();

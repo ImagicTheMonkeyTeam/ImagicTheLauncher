@@ -295,7 +295,7 @@ pub struct Estimate {
     pub low: f64,
     pub high: f64,
     pub reports: usize,
-    pub basis: &'static str,
+    pub basis: String,
     pub vram_out: usize,
     pub vram_of: usize,
 }
@@ -308,11 +308,11 @@ pub struct Pc<'a> {
 }
 
 const RULES: [(&str, usize); 5] = [
-    ("PCs com placa e CPU iguais às suas", 3),
-    ("PCs com a mesma placa e RAM parecida", 3),
-    ("PCs com a mesma placa", 3),
-    ("PCs com placa da mesma faixa e RAM parecida", 5),
-    ("PCs com placa da mesma faixa", 5),
+    (/* t */ "PCs com placa e CPU iguais às suas", 3),
+    (/* t */ "PCs com a mesma placa e RAM parecida", 3),
+    (/* t */ "PCs com a mesma placa", 3),
+    (/* t */ "PCs com placa da mesma faixa e RAM parecida", 5),
+    (/* t */ "PCs com placa da mesma faixa", 5),
 ];
 
 fn quantile(sorted: &[f64], q: f64) -> f64 {
@@ -354,7 +354,7 @@ pub fn estimate(samples: &Samples, rows: &[Sample], pc: &Pc) -> Option<Estimate>
             low: quantile(&fps, 0.1),
             high: quantile(&fps, 0.9),
             reports: fps.len(),
-            basis,
+            basis: crate::i18n::text(basis),
             vram_out: group.iter().filter(|s| s.out_of_vram).count(),
             vram_of: group.len(),
         })
@@ -603,10 +603,10 @@ mod tests {
         ];
         let pc = |cpu| Pc { gpu: Some("NVIDIA GeForce RTX 4060"), vram_gb: Some(8.0), ram_gb: Some(16.0), cpu };
         let e = estimate(&samples, &rows, &pc(Some("AMD Ryzen 5 5600 6-Core Processor"))).unwrap();
-        assert_eq!((e.basis, e.fps, e.low, e.high, e.reports), ("PCs com placa e CPU iguais às suas", 30.0, 22.0, 38.0, 3));
+        assert_eq!((e.basis.as_str(), e.fps, e.low, e.high, e.reports), ("PCs com placa e CPU iguais às suas", 30.0, 22.0, 38.0, 3));
         assert_eq!((e.vram_out, e.vram_of), (1, 3));
         let e = estimate(&samples, &rows, &pc(None)).unwrap();
-        assert_eq!((e.basis, e.reports), ("PCs com a mesma placa e RAM parecida", 3));
+        assert_eq!((e.basis.as_str(), e.reports), ("PCs com a mesma placa e RAM parecida", 3));
         let other = Pc { gpu: Some("NVIDIA GeForce RTX 5060"), vram_gb: Some(8.0), ram_gb: Some(16.0), cpu: None };
         let e = estimate(&samples, &rows, &other);
         assert_eq!(e, None, "only 3 reports with FPS in the x060 tier: below the 5 the wide rule asks for");

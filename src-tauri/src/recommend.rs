@@ -20,7 +20,7 @@ pub struct Pc {
 }
 
 fn num(v: f64, places: usize) -> String {
-    format!("{v:.places$}").replace('.', ",")
+    crate::i18n::decimal(format!("{v:.places$}"))
 }
 
 // An estimate under this many FPS makes a port a poor first choice, even with a high score.
@@ -37,25 +37,21 @@ pub fn recommend(builds: &[Build], installable: impl Fn(&str) -> bool, pc: &Pc, 
     fit.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
     let fast = |b: &&&Build| estimates.get(&b.id).is_none_or(|e| e.fps >= MIN_FPS);
     let best = fit.iter().find(fast).or(fit.first())?;
-    let mut reasons = vec![format!("Nota {} no PortWatch, a maior entre os ports que cabem no seu PC.", num(best.score.unwrap_or(0.0), 1))];
+    let mut reasons = vec![tr!("Nota {score} no PortWatch, a maior entre os ports que cabem no seu PC.", score = num(best.score.unwrap_or(0.0), 1))];
     match (estimates.get(&best.id), best.fps_for(pc.vendor)) {
-        (Some(e), _) => reasons.push(format!(
-            "Quanto vou rodar: ≈ {} FPS (provável de {} a {}), por {} relatos ({}). Estimativa, não garantia.",
-            num(e.fps, 0),
-            num(e.low, 0),
-            num(e.high, 0),
-            e.reports,
-            e.basis
-        )),
-        (None, Some(fps)) => reasons.push(format!("FPS relatado no PortWatch para a sua marca de placa: {}.", num(fps, 0))),
+        (Some(e), _) => reasons.push(tr!("Quanto vou rodar: ≈ {fps} FPS (provável de {low} a {high}), por {reports} relatos ({basis}). Estimativa, não garantia.", fps = num(e.fps, 0), low = num(e.low, 0), high = num(e.high, 0), reports = e.reports, basis = e.basis)),
+        (None, Some(fps)) => reasons.push(tr!("FPS relatado no PortWatch para a sua marca de placa: {fps}.", fps = num(fps, 0))),
         _ => {}
     }
     if let Some(works) = best.works {
-        let crashes = best.crashes_per_hour.map(|c| format!(", {} quedas por hora", num(c, 2))).unwrap_or_default();
-        reasons.push(format!("O que funciona: {}% na nota dos testers{crashes}.", num(works * 100.0, 0)));
+        let share = num(works * 100.0, 0);
+        reasons.push(match best.crashes_per_hour {
+            Some(c) => tr!("O que funciona: {share}% na nota dos testers, {crashes} quedas por hora.", share = share, crashes = num(c, 2)),
+            None => tr!("O que funciona: {share}% na nota dos testers.", share = share),
+        });
     }
     if let (Some(need), Some(have)) = (best.vram_gb, pc.vram_gb) {
-        reasons.push(format!("Pede {} GB de memória de vídeo; a sua placa tem {} GB.", num(need, 0), num(have.round(), 0)));
+        reasons.push(tr!("Pede {need} GB de memória de vídeo; a sua placa tem {have} GB.", need = num(need, 0), have = num(have.round(), 0)));
     }
     Some(Pick { id: best.id.clone(), name: best.name.clone(), reasons })
 }
@@ -67,7 +63,7 @@ mod tests {
     const FIXTURE: &[u8] = include_bytes!("../tests/fixtures/community.json");
 
     fn estimate(fps: f64) -> Estimate {
-        Estimate { fps, low: fps - 5.0, high: fps + 5.0, reports: 12, basis: "PCs com a mesma placa", vram_out: 0, vram_of: 0 }
+        Estimate { fps, low: fps - 5.0, high: fps + 5.0, reports: 12, basis: "PCs com a mesma placa".into(), vram_out: 0, vram_of: 0 }
     }
 
     #[test]

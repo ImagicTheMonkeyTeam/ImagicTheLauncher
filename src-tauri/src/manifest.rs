@@ -56,6 +56,9 @@ pub struct Port {
     pub clean_dirs: Vec<String>,
     #[serde(default)]
     pub state: State,
+    /// The author's repository is offline: known before anyone clicks. Installed copies keep working.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub down: bool,
     #[serde(default)]
     pub note: String,
     #[serde(default)]
@@ -72,6 +75,9 @@ pub struct Port {
     /// Where the port keeps the saves, in the order it looks (see `saves::valid_template`).
     #[serde(default)]
     pub saves: Vec<String>,
+    /// The port's key file, when its format is documented.
+    #[serde(default, deserialize_with = "crate::keys::lenient", skip_serializing_if = "Option::is_none")]
+    pub keys: Option<crate::keys::Keys>,
     /// Launch options the port's own README or docs document, curated by us.
     #[serde(default, deserialize_with = "lenient")]
     pub options: Vec<LaunchOption>,
@@ -80,6 +86,17 @@ pub struct Port {
     pub sixm: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sixm_note: Option<String>,
+    /// How to prepare the shaders without playing (the port's documented command).
+    #[serde(default, deserialize_with = "optional", skip_serializing_if = "Option::is_none")]
+    pub prepare: Option<crate::shaders::Prepare>,
+    /// Shader cache folder the port documents as safe to delete.
+    #[serde(default, deserialize_with = "optional", skip_serializing_if = "Option::is_none")]
+    pub shader_cache: Option<String>,
+}
+
+/// A field this version does not understand is left out alone.
+fn optional<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    Ok(T::deserialize(serde_json::Value::deserialize(d)?).ok())
 }
 
 fn sixm_support<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -207,7 +224,7 @@ fn safe_name(s: &str) -> bool {
 
 /// An exe path inside the port. The file name may also have inner spaces ("Port Launcher.exe"),
 /// never a leading or trailing space or dot; no part may be a Windows device name.
-fn safe_exe(path: &str) -> bool {
+pub(crate) fn safe_exe(path: &str) -> bool {
     let reserved = |part: &str| {
         let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
         matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || matches!(stem.as_bytes(), [b'C', b'O', b'M', b'0'..=b'9'] | [b'L', b'P', b'T', b'0'..=b'9'])
@@ -255,7 +272,10 @@ impl Port {
     fn tidy(mut self) -> Port {
         let prefixes = self.launch.env_prefixes.clone();
         self.options.retain(|o| o.valid(&prefixes));
+        self.prepare = self.prepare.take().filter(|p| p.valid(&self.id, &prefixes));
+        self.shader_cache = self.shader_cache.take().filter(|t| crate::shaders::valid_cache(t, &prefixes));
         self.winget.retain(crate::runtimes::Winget::valid);
+        self.keys = self.keys.filter(|k| k.valid(&prefixes));
         self.runtimes.retain(|r| RUNTIMES.contains(&crate::runtimes::kind(r)));
         // Never the game folder itself: extracting there would write (and clean) among the game's files.
         if self.subdir.is_empty() {

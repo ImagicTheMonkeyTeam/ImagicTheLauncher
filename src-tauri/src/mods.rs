@@ -241,7 +241,45 @@ pub fn switch(game: &std::path::Path, file: &str, on: bool) -> Result<(), String
     if !from.exists() && to.exists() {
         return Ok(());
     }
+    // A rename writes over the destination: with both forms there, neither is lost.
+    if from.exists() && to.exists() {
+        return Err(tr!("Existem {file} e {file}{suffix} na pasta de mods. Apague ou mova um dos dois e tente de novo.", file = file, suffix = OFF));
+    }
     std::fs::rename(&from, &to).map_err(|e| crate::install::io_message(&e))
+}
+
+/// A file of the mods folder the launcher did not put there.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Foreign {
+    /// Without `.off`.
+    pub name: String,
+    pub size: u64,
+    pub off: bool,
+}
+
+/// The loadable files (`accept`, or .dll/.asi) of the mods folder that are not the launcher's:
+/// `ours` holds their names without `.off`, lowercase. Folders and links are not listed.
+pub fn foreign(dir: &std::path::Path, accept: &[String], ours: &std::collections::HashSet<String>) -> Vec<Foreign> {
+    let loads = |name: &str| match accept.is_empty() {
+        true => name.ends_with(".dll") || name.ends_with(".asi"),
+        false => accept.iter().any(|e| name.ends_with(&e.to_ascii_lowercase())),
+    };
+    let mut out: Vec<Foreign> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let meta = std::fs::symlink_metadata(e.path()).ok().filter(|m| m.is_file() && !crate::install::is_link(m))?;
+            let file = e.file_name().into_string().ok()?;
+            let off = file.to_ascii_lowercase().ends_with(OFF);
+            let name = if off { file[..file.len() - OFF.len()].to_string() } else { file };
+            let lower = name.to_ascii_lowercase();
+            (loads(&lower) && !ours.contains(&lower) && !crate::sixm_port::ours(&lower)).then_some(Foreign { name, size: meta.len(), off })
+        })
+        .collect();
+    out.sort_by_key(|f| (f.name.to_lowercase(), f.off));
+    out
 }
 
 /// Where "play without mods" puts the port's mods folder during that one session.
@@ -259,11 +297,7 @@ pub fn park(dir: &std::path::Path) -> Result<bool, String> {
     // Leftovers of an earlier session (launcher closed mid-game) go back first.
     let _ = unpark(dir);
     if to.exists() {
-        return Err(format!(
-            "Alguns mods de uma partida sem mods anterior ainda estão em {}. Mova o que estiver lá de volta para {} e tente de novo.",
-            to.display(),
-            dir.display()
-        ));
+        return Err(tr!("Alguns mods de uma partida sem mods anterior ainda estão em {from}. Mova o que estiver lá de volta para {to} e tente de novo.", from = to.display(), to = dir.display()));
     }
     crate::install::rename(dir, &to).map(|_| true).map_err(|e| crate::install::io_message(&e))
 }
@@ -393,6 +427,23 @@ mod tests {
         let conflicts: Vec<_> = std::fs::read_dir(&mods).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("imagic-conflito")).collect();
         assert_eq!(conflicts.len(), 1, "one copy of what the port wrote, not one per session");
         assert_eq!(std::fs::read(mods.join("loader.ini")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn foreign_files_leave_out_ours_and_the_6m() {
+        let dir = tempfile::tempdir().unwrap();
+        for f in ["mine.asi", "Old.DLL.off", "Launcher.asi", "conf.ini", "sixm.dll", "sixm_host.dll", "a.asi.imagic-antes"] {
+            std::fs::write(dir.path().join(f), b"ab").unwrap();
+        }
+        std::fs::create_dir(dir.path().join("sub.dll")).unwrap();
+        let ours = ["launcher.asi".to_string()].into();
+        let got: Vec<(String, bool)> = foreign(dir.path(), &[], &ours).into_iter().map(|f| (f.name, f.off)).collect();
+        assert_eq!(got, [("mine.asi".to_string(), false), ("Old.DLL".into(), true)]);
+        assert_eq!(foreign(dir.path(), &[".asi".into()], &ours).len(), 1);
+        // With both forms there, neither is written over.
+        std::fs::write(dir.path().join("mine.asi.off"), b"other").unwrap();
+        assert!(switch(dir.path(), "mine.asi", false).is_err() && switch(dir.path(), "mine.asi", true).is_err());
+        assert_eq!(std::fs::read(dir.path().join("mine.asi.off")).unwrap(), b"other");
     }
 
     #[test]

@@ -52,7 +52,7 @@ pub fn readable(bytes: u64) -> String {
         b if b >= 1 << 30 => (b as f64 / (1u64 << 30) as f64, "GB"),
         b => ((b as f64 / (1u64 << 20) as f64).max(0.1), "MB"),
     };
-    format!("{value:.1} {unit}").replace('.', ",")
+    crate::i18n::decimal(format!("{value:.1} {unit}"))
 }
 
 const MARGIN: u64 = 512 << 20;
@@ -79,11 +79,11 @@ pub fn enough(needs: &[(&Path, u64)], free_of: impl Fn(&Path) -> Option<(String,
     let short: Vec<String> = disks
         .into_iter()
         .filter(|(_, (need, available))| need > available)
-        .map(|(disk, (need, available))| format!("faltam {} no disco {disk} (precisa de {}, há {} livres)", readable(need - available), readable(need), readable(available)))
+        .map(|(disk, (need, available))| tr!("faltam {missing} no disco {disk} (precisa de {need}, há {free} livres)", missing = readable(need - available), disk = disk, need = readable(need), free = readable(available)))
         .collect();
     match short.is_empty() {
         true => Ok(()),
-        false => Err(format!("Espaço insuficiente: {}. Libere espaço e tente de novo (veja Configurações > Espaço em disco).", short.join("; "))),
+        false => Err(tr!("Espaço insuficiente: {list}. Libere espaço e tente de novo (veja Configurações > Espaço em disco).", list = short.join("; "))),
     }
 }
 
@@ -209,11 +209,11 @@ fn clear_files(dir: &Path) -> (u64, usize) {
 
 #[tauri::command]
 pub async fn downloads_clear(app: State<'_, App>) -> Res<String> {
-    let _guard = app.claim("a limpeza dos downloads".into(), "Feche o jogo antes de limpar.")?;
+    let _guard = app.claim(tr!("a limpeza dos downloads"), &tr!("Feche o jogo antes de limpar."))?;
     let (freed, held) = tokio::task::spawn_blocking(|| clear_files(&install::downloads_dir())).await.map_err(|e| e.to_string())?;
     match held {
         0 => Ok(format!("Downloads guardados apagados: {} liberados.", readable(freed))),
-        n => Err(format!("{n} arquivo(s) em uso por outro programa não saíram; {} liberados.", readable(freed))),
+        n => Err(tr!("{n} arquivo(s) em uso por outro programa não saíram; {size} liberados.", n = n, size = readable(freed))),
     }
 }
 
@@ -255,7 +255,7 @@ fn clear_previous(dir: &Path, exe: Option<&str>, keep_dirs: &[String]) -> Result
 
 #[tauri::command]
 pub async fn previous_clear(app: State<'_, App>) -> Res<String> {
-    let _guard = app.claim("a limpeza das versões anteriores".into(), "Feche o jogo antes de limpar.")?;
+    let _guard = app.claim(tr!("a limpeza das versões anteriores"), &tr!("Feche o jogo antes de limpar."))?;
     let ports = installed(&app);
     tokio::task::spawn_blocking(move || {
         let (mut freed, mut kept) = (0, Vec::new());
@@ -272,9 +272,9 @@ pub async fn previous_clear(app: State<'_, App>) -> Res<String> {
         }
         let note = match kept.is_empty() {
             true => String::new(),
-            false => format!(" A anterior de {} ficou: tem saves ou mods que a atual não tem, ou é a que você trouxe.", kept.join(", ")),
+            false => format!(" {}", tr!("A anterior de {names} ficou: tem saves ou mods que a atual não tem, ou é a que você trouxe.", names = kept.join(", "))),
         };
-        Ok(format!("Versões anteriores apagadas: {} liberados.{note}", readable(freed)))
+        Ok(tr!("Versões anteriores apagadas: {size} liberados.{note}", size = readable(freed), note = note))
     })
     .await
     .map_err(|e| e.to_string())?

@@ -195,22 +195,23 @@ impl Build {
     /// reason when it is left out. The first-run recommendation keeps the strict `fits`.
     pub fn fit_note(&self, vendor: Vendor, vram_gb: Option<f64>, ram_gb: Option<f64>) -> (bool, Option<String>) {
         if !self.playable {
-            return (false, Some("O PortWatch ainda não marca como jogável.".into()));
+            return (false, Some(tr!("O PortWatch ainda não marca como jogável.")));
         }
         let others = [&self.nvidia, &self.amd, &self.intel].iter().filter_map(|s| s.as_ref()).any(|s| s.reports > 0);
         if vendor != Vendor::Unknown && others && self.stat(vendor).is_none_or(|s| s.reports == 0) {
-            return (false, Some("Ninguém relatou rodar com placa da sua marca no PortWatch.".into()));
+            return (false, Some(tr!("Ninguém relatou rodar com placa da sua marca no PortWatch.")));
         }
-        let gb = |v: f64| format!("{v:.1}").trim_end_matches(".0").replace('.', ",");
+        let gb = |v: f64| format!("{v:.1}").trim_end_matches(".0").to_string();
+        let gb = |v: f64| crate::i18n::decimal(gb(v));
         let mut tight = None;
-        for (need, have, what) in [(self.vram_gb, vram_gb, "memória de vídeo"), (self.ram_gb, ram_gb, "RAM")] {
+        for (need, have, what) in [(self.vram_gb, vram_gb, /* t */ "memória de vídeo"), (self.ram_gb, ram_gb, "RAM")] {
             let (Some(need), Some(have)) = (need, have) else { continue };
             let have = have.round();
             if need > have + 1.0 {
-                return (false, Some(format!("Pede {} GB de {what}; o seu PC tem {} GB.", gb(need), gb(have))));
+                return (false, Some(tr!("Pede {need} GB de {what}; o seu PC tem {have} GB.", need = gb(need), what = crate::i18n::text(what), have = gb(have))));
             }
             if need > have && tight.is_none() {
-                tight = Some(format!("No limite: pede {} GB de {what} e o seu PC tem {} GB. Pode travar ou cair em cenas pesadas.", gb(need), gb(have)));
+                tight = Some(tr!("No limite: pede {need} GB de {what} e o seu PC tem {have} GB. Pode travar ou cair em cenas pesadas.", need = gb(need), what = crate::i18n::text(what), have = gb(have)));
             }
         }
         (true, tight)

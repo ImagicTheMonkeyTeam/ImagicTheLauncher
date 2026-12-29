@@ -242,22 +242,22 @@ fn sha256(bytes: &[u8]) -> String {
 /// SHA-256 before anything is written.
 pub fn pick_files(archive: &Path, def: &RuntimeDef) -> Result<Vec<(RuntimeFile, Vec<u8>)>, String> {
     let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|_| "O pacote do fabricante não é um .zip válido.".to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|_| tr!("O pacote do fabricante não é um .zip válido."))?;
     let mut out = Vec::new();
     for wanted in &def.files {
         let path = wanted.from.as_deref().unwrap_or(&wanted.name).replace('\\', "/").to_ascii_lowercase();
         let index = (0..zip.len())
             .find(|i| zip.name_for_index(*i).and_then(|r| r.ok()).is_some_and(|n| n.replace('\\', "/").to_ascii_lowercase() == path))
-            .ok_or_else(|| format!("O pacote de {} não tem o {}.", def.label, wanted.name))?;
+            .ok_or_else(|| tr!("O pacote de {name} não tem o {file}.", name = def.label, file = wanted.name))?;
         let entry = zip.by_index(index).map_err(|e| e.to_string())?;
         // Read into memory before the hash check: never more than a runtime file can be.
         if entry.size() > 512 << 20 {
-            return Err(format!("O {} de {} é grande demais para ser o do fabricante.", wanted.name, def.label));
+            return Err(tr!("O {file} de {name} é grande demais para ser o do fabricante.", file = wanted.name, name = def.label));
         }
         let mut bytes = Vec::new();
         entry.take(512 << 20).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
         if wanted.sha256.as_ref().is_some_and(|sha| !sha256(&bytes).eq_ignore_ascii_case(sha)) {
-            return Err(format!("O {} de {} não confere com o publicado pelo fabricante.", wanted.name, def.label));
+            return Err(tr!("O {file} de {name} não confere com o publicado pelo fabricante.", file = wanted.name, name = def.label));
         }
         out.push((wanted.clone(), bytes));
     }
@@ -307,7 +307,7 @@ pub async fn install(
                 tokio::task::spawn_blocking(move || install::verify(&check, None, Some(&sha)))
                     .await
                     .map_err(|e| e.to_string())?
-                    .map_err(|_| format!("O download de {} não confere com o publicado pelo fabricante.", def.label))?;
+                    .map_err(|_| tr!("O download de {name} não confere com o publicado pelo fabricante.", name = def.label))?;
             }
             match file {
                 Some(f) => picked.push(((*f).clone(), std::fs::read(&local).map_err(|e| e.to_string())?)),
@@ -334,18 +334,18 @@ pub fn winget_args(id: &str) -> Vec<String> {
 /// Turns winget's exit code (codes from winget-cli doc/.../returnCodes.md) into a clear message.
 pub fn winget_outcome(code: i32, output: &str) -> Result<(), String> {
     let hex = code as u32;
-    let cancelled = "A instalação foi cancelada: o pedido de permissão do Windows (UAC) foi negado ou fechado.";
+    let cancelled = tr!("A instalação foi cancelada: o pedido de permissão do Windows (UAC) foi negado ou fechado.");
     match hex {
         0 | 0x8A15_0061 | 0x8A15_010D | 0x8A15_002B => Ok(()),
-        0x8A15_0014 => Err("O winget não achou o pacote. Atualize o Instalador de Aplicativo na Microsoft Store.".into()),
+        0x8A15_0014 => Err(tr!("O winget não achou o pacote. Atualize o Instalador de Aplicativo na Microsoft Store.")),
         0x8A15_0107 | 0x8A15_0008 | 0x8A15_0045 | 0x8A15_004B | 0x8A15_0086 | 0x8A15_006B => {
-            Err("Sem conexão: o winget não conseguiu baixar da Microsoft. Confira a internet e tente de novo.".into())
+            Err(tr!("Sem conexão: o winget não conseguiu baixar da Microsoft. Confira a internet e tente de novo."))
         }
-        0x8A15_010C | 0x8A15_0005 | 0x8A15_0077 => Err(cancelled.into()),
-        0x8A15_010A => Err("O Windows pede para reiniciar o PC antes. Reinicie e tente de novo.".into()),
-        0x8A15_010F | 0x8A15_003A => Err("Uma política do Windows bloqueou a instalação.".into()),
-        _ if output.contains("1223") || output.contains("1602") => Err(cancelled.into()),
-        _ => Err(format!("O winget terminou com o código 0x{hex:08X}.")),
+        0x8A15_010C | 0x8A15_0005 | 0x8A15_0077 => Err(cancelled),
+        0x8A15_010A => Err(tr!("O Windows pede para reiniciar o PC antes. Reinicie e tente de novo.")),
+        0x8A15_010F | 0x8A15_003A => Err(tr!("Uma política do Windows bloqueou a instalação.")),
+        _ if output.contains("1223") || output.contains("1602") => Err(cancelled),
+        _ => Err(tr!("O winget terminou com o código 0x{code}.", code = format!("{:08X}", hex))),
     }
 }
 
@@ -362,9 +362,9 @@ pub fn install_winget(
         on_line(line);
     })
     .map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "O winget não está neste PC. Ele vem com o Instalador de Aplicativo da Microsoft Store.".to_string(),
-        std::io::ErrorKind::TimedOut => "O winget não terminou em 10 minutos e foi encerrado. O pedido de permissão do Windows pode ter ficado atrás da janela: tente de novo e aprove o pedido (ele pisca na barra de tarefas).".to_string(),
-        _ => format!("Não deu para abrir o winget: {e}"),
+        std::io::ErrorKind::NotFound => tr!("O winget não está neste PC. Ele vem com o Instalador de Aplicativo da Microsoft Store."),
+        std::io::ErrorKind::TimedOut => tr!("O winget não terminou em 10 minutos e foi encerrado. O pedido de permissão do Windows pode ter ficado atrás da janela: tente de novo e aprove o pedido (ele pisca na barra de tarefas)."),
+        _ => tr!("Não deu para abrir o winget: {error}", error = e),
     })?;
     winget_outcome(code, &output)
 }

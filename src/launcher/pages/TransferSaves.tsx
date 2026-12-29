@@ -1,8 +1,10 @@
 import { createSignal, For, Show } from 'solid-js';
 import { Button } from '@/components/Button';
 import { Modal } from '@/components/Modal';
+import { SaveProgress } from '@/launcher/pages/SaveProgress';
 import type { SaveSource, SaveSources } from '@/launcher/types';
 import { day, megabytes } from '@/lib/format';
+import { t } from '@/lib/i18n';
 
 const latest = (s: SaveSource) => day(new Date(s.newest * 1000).toISOString());
 
@@ -18,15 +20,15 @@ export function TransferSaves(props: {
 
     return (
         <Modal
-            title={picked() ? 'Trazer estes saves?' : 'Trazer de outro port'}
+            title={picked() ? t('Trazer estes saves?') : t('Trazer de outro port')}
             onClose={props.onClose}
             actions={
                 <>
                     <Button kind="outline" onClick={() => (picked() ? setPicked(null) : props.onClose())}>
-                        {picked() ? 'Escolher outro' : 'Cancelar'}
+                        {picked() ? t('Escolher outro') : t('Cancelar')}
                     </Button>
                     <Show when={picked()}>
-                        {(s) => <Button onClick={() => props.onConfirm(s())}>Copiar saves</Button>}
+                        {(s) => <Button onClick={() => props.onConfirm(s())}>{t('Copiar saves')}</Button>}
                     </Show>
                 </>
             }
@@ -56,27 +58,31 @@ export function TransferSaves(props: {
                 {(s) => (
                     <>
                         <div class="flex flex-col gap-1">
-                            <span>De {from(s())} (só leitura, nada muda lá):</span>
+                            <span>{t('De {name} (só leitura, nada muda lá):', { name: from(s()) })}</span>
                             <code class="well rounded-field px-3 py-2 font-mono text-xs break-all text-ink">
                                 {s().dir}
                             </code>
+                            <SaveProgress id={s().id} class="text-xs" />
                         </div>
                         <div class="flex flex-col gap-1">
-                            <span>Para {props.name}:</span>
+                            <span>{t('Para {name}:', { name: props.name })}</span>
                             <code class="well rounded-field px-3 py-2 font-mono text-xs break-all text-ink">
                                 {props.list.dir}
                             </code>
                         </div>
                         <p>
                             {props.list.hasSaves
-                                ? 'Os saves que este port tem agora são trocados por estes. Antes, fazemos um backup deles: para desfazer, use Restaurar.'
-                                : 'Este port ainda não tem saves.'}{' '}
-                            Os arquivos de configuração soltos na pasta de saves deste port ficam como estão.
+                                ? t(
+                                      'Os saves que este port tem agora são trocados por estes. Antes, fazemos um backup deles: para desfazer, use Restaurar.'
+                                  )
+                                : t('Este port ainda não tem saves.')}{' '}
+                            {t('Os arquivos de configuração soltos na pasta de saves deste port ficam como estão.')}
                         </p>
                         <Show when={!s().sameFormat}>
                             <p class="text-bad">
-                                Não dá para garantir que os dois gravam do mesmo jeito: este port pode não reconhecer o
-                                save.
+                                {t(
+                                    'Não dá para garantir que os dois gravam do mesmo jeito: este port pode não reconhecer o save.'
+                                )}
                             </p>
                         </Show>
                     </>

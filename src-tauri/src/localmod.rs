@@ -64,8 +64,8 @@ fn config(name: &str) -> bool {
 
 fn bad_name(name: &str) -> String {
     match name.is_ascii() {
-        true => format!("O Windows não aceita o nome {name}. Renomeie e tente de novo."),
-        false => format!("O nome {name} tem acento ou símbolo especial. Deixe só letras sem acento, números e espaços e tente de novo."),
+        true => tr!("O Windows não aceita o nome {name}. Renomeie e tente de novo.", name = name),
+        false => tr!("O nome {name} tem acento ou símbolo especial. Deixe só letras sem acento, números e espaços e tente de novo.", name = name),
     }
 }
 
@@ -82,12 +82,12 @@ pub fn read(path: &Path, port_name: &str, accept: &[String], folder: &str) -> Re
     let lower = name.to_ascii_lowercase();
     let meta = std::fs::metadata(path).map_err(|e| io_message(&e))?;
     if !meta.is_file() || meta.len() > MAX_BYTES {
-        return Err("O arquivo é grande demais para um mod (limite de 256 MB).".into());
+        return Err(tr!("O arquivo é grande demais para um mod (limite de 256 MB)."));
     }
-    let wrong = || format!("O {port_name} só carrega {} da pasta de mods.", types(accept));
+    let wrong = || tr!("O {name} só carrega {types} da pasta de mods.", name = port_name, types = types(accept));
     if !lower.ends_with(".zip") {
         if !LOADABLE.iter().any(|e| lower.ends_with(e)) {
-            return Err("Escolha um arquivo .zip, .asi ou .dll.".into());
+            return Err(tr!("Escolha um arquivo .zip, .asi ou .dll."));
         }
         if !loads(accept, &name) {
             return Err(wrong());
@@ -99,15 +99,15 @@ pub fn read(path: &Path, port_name: &str, accept: &[String], folder: &str) -> Re
         return Ok(Package { files: vec![File { name, data }], left_out: vec![] });
     }
     let file = std::fs::File::open(path).map_err(|e| io_message(&e))?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|_| "O arquivo não é um .zip válido.".to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|_| tr!("O arquivo não é um .zip válido."))?;
     if zip.len() > 2000 {
-        return Err("O zip tem arquivos demais para um mod.".into());
+        return Err(tr!("O zip tem arquivos demais para um mod."));
     }
     let entries = crate::install::zip_entries(&mut zip, meta.len())?;
     let inside: Vec<(usize, &str)> = entries.iter().enumerate().filter(|(_, (p, dir))| !dir && !p.starts_with("__MACOSX/")).map(|(i, (p, _))| (i, p.as_str())).collect();
     let wanted: Vec<(usize, &str)> = inside.iter().copied().filter(|(_, p)| loads(accept, p)).collect();
     if wanted.is_empty() {
-        return Err(format!("Não há nada no zip que o port carregue. {}", wrong()));
+        return Err(tr!("Não há nada no zip que o port carregue. {why}", why = wrong()));
     }
     let parents: std::collections::BTreeSet<String> = wanted.iter().map(|(_, p)| p.rsplit_once('/').map_or("", |(d, _)| d).to_ascii_lowercase()).collect();
     let folder = folder.to_ascii_lowercase();
@@ -117,9 +117,7 @@ pub fn read(path: &Path, port_name: &str, accept: &[String], folder: &str) -> Re
     let known = parents.len() == 1
         && (parent.is_empty() || parent == folder || wraps(&parent) || parent.strip_suffix(&format!("/{folder}")).is_some_and(wraps));
     if !known {
-        return Err(format!(
-            "Não reconhecemos a organização deste zip. Aceitamos os arquivos soltos, numa pasta \"{folder}\" ou numa única pasta que envolva tudo. Siga as instruções do autor para instalar à mão."
-        ));
+        return Err(tr!("Não reconhecemos a organização deste zip. Aceitamos os arquivos soltos, numa pasta \"{folder}\" ou numa única pasta que envolva tudo. Siga as instruções do autor para instalar à mão.", folder = folder));
     }
     // Settings files in the very folder of what the port loads; loaded files first.
     let beside = |p: &str| config(p) && parents.contains(&p.rsplit_once('/').map_or("", |(d, _)| d).to_ascii_lowercase());
@@ -132,15 +130,15 @@ pub fn read(path: &Path, port_name: &str, accept: &[String], folder: &str) -> Re
             return Err(bad_name(&file_name));
         }
         if files.iter().any(|f| f.name.eq_ignore_ascii_case(&file_name)) {
-            return Err(format!("O zip tem um nome de arquivo repetido: {file_name}."));
+            return Err(tr!("O zip tem um nome de arquivo repetido: {file_name}.", file_name = file_name));
         }
-        let mut entry = zip.by_index(*i).map_err(|_| "O zip está corrompido ou usa compressão que o launcher não abre.".to_string())?;
+        let mut entry = zip.by_index(*i).map_err(|_| tr!("O zip está corrompido ou usa compressão que o launcher não abre."))?;
         total = total.saturating_add(entry.size());
         if total > MAX_BYTES {
-            return Err("O mod descompactado é grande demais (limite de 256 MB).".into());
+            return Err(tr!("O mod descompactado é grande demais (limite de 256 MB)."));
         }
         let mut data = Vec::new();
-        crate::install::copy_entry(&mut entry, &mut data, p).map_err(|_| format!("O zip está corrompido ({p})."))?;
+        crate::install::copy_entry(&mut entry, &mut data, p).map_err(|_| tr!("O zip está corrompido ({p}).", p = p))?;
         files.push(File { name: file_name, data });
     }
     let left_out = inside.iter().filter(|(i, _)| !wanted.iter().any(|(w, _)| w == i)).map(|(_, p)| p.to_string()).collect();
@@ -152,10 +150,20 @@ pub fn owner(installs: &BTreeMap<String, ModInstall>, key: &str, rels: &[String]
     for (other, m) in installs.iter().filter(|(k, _)| k.as_str() != key) {
         if let Some(f) = m.files().find(|f| rels.iter().any(|r| r.to_lowercase() == f.to_lowercase())) {
             let name = m.from_pc.clone().unwrap_or_else(|| other.rsplit('/').next().unwrap_or(other).to_string());
-            return Err(format!("O arquivo {f} é do mod {name}. Remova esse mod antes."));
+            return Err(tr!("O arquivo {f} é do mod {name}. Remova esse mod antes.", f = f, name = name));
         }
     }
     Ok(())
+}
+
+/// A switched-off file the launcher did not write sits where the mod would go: removing or switching
+/// the mod later would destroy it.
+pub fn foreign_off(game: &Path, installs: &BTreeMap<String, ModInstall>, rels: &[String]) -> Result<(), String> {
+    let ours = |rel: &str| installs.values().any(|m| m.files().any(|f| f.eq_ignore_ascii_case(rel)));
+    match rels.iter().find(|r| !ours(r) && game.join(format!("{r}{}", crate::mods::OFF)).exists()) {
+        Some(f) => Err(tr!("Já existe {file}{suffix} na pasta, e ele não veio do launcher. Ligue ou mova esse arquivo antes.", file = f, suffix = crate::mods::OFF)),
+        None => Ok(()),
+    }
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -189,12 +197,12 @@ pub fn edited(game: &Path, old: Option<&ModInstall>, rel: &str) -> bool {
 /// Writes the files into `dir` (inside `game`). All or nothing: a failure puts back what was there.
 /// A settings file the person changed is not written over.
 pub fn install(game: &Path, dir: &Path, package: &Package, old: Option<&ModInstall>) -> Result<Done, String> {
-    let below = dir.strip_prefix(game).map_err(|_| "Pasta de mods fora da pasta do jogo.".to_string())?;
+    let below = dir.strip_prefix(game).map_err(|_| tr!("Pasta de mods fora da pasta do jogo."))?;
     let mut walk = game.to_path_buf();
     for part in below.components() {
         walk.push(part);
         if linked(&walk) {
-            return Err(format!("{} é um atalho para outro lugar (link ou junção). Nada foi gravado.", walk.display()));
+            return Err(tr!("{path} é um atalho para outro lugar (link ou junção). Nada foi gravado.", path = walk.display()));
         }
     }
     std::fs::create_dir_all(dir).map_err(|e| io_message(&e))?;
@@ -205,10 +213,10 @@ pub fn install(game: &Path, dir: &Path, package: &Package, old: Option<&ModInsta
     for (f, rel) in &writing {
         let dest = dir.join(&f.name);
         if linked(&dest) || linked(&with_suffix(&dest, NEW)) || dest.is_dir() {
-            return Err(format!("{} é uma pasta ou um link. Nada foi gravado.", dest.display()));
+            return Err(tr!("{path} é uma pasta ou um link. Nada foi gravado.", path = dest.display()));
         }
         if dest.is_file() && !ours(rel) && with_suffix(&dest, BEFORE).exists() {
-            return Err(format!("Já existe uma cópia guardada em {}. Mova ou apague essa cópia e tente de novo.", with_suffix(&dest, BEFORE).display()));
+            return Err(tr!("Já existe uma cópia guardada em {path}. Mova ou apague essa cópia e tente de novo.", path = with_suffix(&dest, BEFORE).display()));
         }
     }
     let mut done: Vec<(PathBuf, Option<PathBuf>)> = vec![];
@@ -222,7 +230,7 @@ pub fn install(game: &Path, dir: &Path, package: &Package, old: Option<&ModInsta
             if let Some(aside) = &aside {
                 // Renaming would replace it, and it holds the file that was there before any mod.
                 if !ours(rel) && aside.exists() {
-                    return Err(format!("Já existe uma cópia guardada em {}. Mova ou apague essa cópia e tente de novo.", aside.display()));
+                    return Err(tr!("Já existe uma cópia guardada em {path}. Mova ou apague essa cópia e tente de novo.", path = aside.display()));
                 }
                 rename(&dest, aside).map_err(|e| io_message(&e))?;
             }
@@ -374,6 +382,11 @@ mod tests {
         let installs: BTreeMap<String, ModInstall> = [("p/pc:x".to_string(), record)].into();
         assert!(owner(&installs, "p/other", &["P\\Mods\\A.asi".to_string()]).unwrap_err().contains("do mod X"));
         assert!(owner(&installs, "p/pc:x", &rels).is_ok());
+        let off = vec!["p\\mods\\z.asi".to_string()];
+        std::fs::write(mods.join("z.asi.off"), b"theirs").unwrap();
+        assert!(foreign_off(game.path(), &installs, &off).is_err());
+        assert!(foreign_off(game.path(), &installs, &rels).is_ok());
+        std::fs::remove_file(mods.join("z.asi.off")).unwrap();
     }
 
     fn package(files: &[(&str, &[u8])]) -> Package {

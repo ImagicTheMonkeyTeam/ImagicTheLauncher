@@ -4,25 +4,40 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::i18n;
+
 /// The one place Windows file errors become words: never "os error 3" on screen.
 pub fn io_message(e: &std::io::Error) -> String {
     match e.raw_os_error() {
-        Some(32) | Some(33) => "O programa está aberto. Feche-o e clique em tentar novamente.".into(),
-        Some(2) | Some(3) => "A pasta do jogo não foi encontrada (foi movida, renomeada ou o disco saiu). Escolha a pasta de novo em Configurações.".into(),
-        Some(21) | Some(1005) => "O disco da pasta do jogo não está pronto (desconectado?). Conecte-o ou escolha outra pasta em Configurações.".into(),
-        Some(39) | Some(112) => DISK_FULL.into(),
-        Some(206) => "O caminho ficou longo demais para o Windows. Use uma pasta do jogo mais perto da raiz do disco.".into(),
-        _ if e.kind() == std::io::ErrorKind::PermissionDenied => "Sem permissão para gravar na pasta do jogo.".into(),
+        Some(32) | Some(33) => tr!("O programa está aberto. Feche-o e clique em tentar novamente."),
+        Some(2) | Some(3) => tr!("A pasta do jogo não foi encontrada (foi movida, renomeada ou o disco saiu). Escolha a pasta de novo em Configurações."),
+        Some(21) | Some(1005) => tr!("O disco da pasta do jogo não está pronto (desconectado?). Conecte-o ou escolha outra pasta em Configurações."),
+        Some(39) | Some(112) => i18n::text(DISK_FULL),
+        Some(206) => tr!("O caminho ficou longo demais para o Windows. Use uma pasta do jogo mais perto da raiz do disco."),
+        _ if e.kind() == std::io::ErrorKind::PermissionDenied => tr!("Sem permissão para gravar na pasta do jogo."),
         _ => e.to_string(),
     }
 }
 
-pub const DISK_FULL: &str = "Disco cheio. Libere espaço e tente de novo.";
+pub const DISK_FULL: &str = /* t */ "Disco cheio. Libere espaço e tente de novo.";
+const NOT_A_ZIP: &str = /* t */ "O pacote baixado não é um .zip válido.";
+const COMPRESSION: &str = /* t */ "O pacote usa um tipo de compressão que o launcher não abre. Avise o autor do port.";
+const LEAVES_FOLDER: &str = /* t */ "O pacote tem um caminho que sai da pasta de destino. Instalação cancelada.";
+const UNPACKS_HUGE: &str = /* t */ "O pacote descompacta para um tamanho fora do normal. Instalação cancelada.";
+const CORRUPT: &str = /* t */ "O pacote baixado está corrompido ({rel}). Tente de novo para baixar outra vez.";
+const TOO_MANY: &str = /* t */ "O pacote tem arquivos demais ({count}). Instalação cancelada.";
+const MISSING_EXE: &str = /* t */ "O pacote {name} não tem o {exe}. Tente outra versão.";
+const NO_EXE: &str = /* t */ "O pacote não tem nenhum .exe.";
+const PAST_SIZE: &str = /* t */ "O pacote passou do tamanho publicado. Download cancelado.";
+const HTTP_ERROR: &str = /* t */ "Erro ao baixar: HTTP {code}.";
+const INCOMPLETE_KEPT: &str = /* t */ "Download incompleto. Tente de novo: ele continua de onde estava.";
+const INCOMPLETE: &str = /* t */ "Download incompleto. Tente de novo.";
+const SHA_MISMATCH: &str = /* t */ "O arquivo baixado não confere com o SHA-256 publicado.";
 
 /// The downloaded file itself is bad (not a zip, unsafe paths, too big, missing exe) or the disk is
 /// full: only then it is deleted. A file held by a program keeps it for the next try.
 pub fn bad_download(error: &str) -> bool {
-    error.starts_with("O pacote") || error.starts_with(DISK_FULL)
+    [NOT_A_ZIP, COMPRESSION, LEAVES_FOLDER, UNPACKS_HUGE, CORRUPT, TOO_MANY, MISSING_EXE, NO_EXE, PAST_SIZE, DISK_FULL].iter().any(|k| i18n::is(error, k))
 }
 
 /// Renames, trying again for a few seconds while another program (antivirus scanning the files just
@@ -43,14 +58,15 @@ pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Message for a folder swap that failed: denied there means a program holds files of the port.
 pub fn swap_message(e: &std::io::Error) -> String {
     match e.raw_os_error() {
-        Some(5) => "Um programa (antivírus ou Explorer) está usando arquivos do port. Tente de novo em alguns segundos.".into(),
+        Some(5) => tr!("Um programa (antivírus ou Explorer) está usando arquivos do port. Tente de novo em alguns segundos."),
         _ => io_message(e),
     }
 }
 
 /// The download failed in a way that says the published file changed (re-sent or removed on the same tag).
 pub fn source_changed(error: &str) -> bool {
-    ["HTTP 404", "HTTP 410", "não confere", "incompleto"].iter().any(|w| error.contains(w))
+    let gone = i18n::Lang::ALL.iter().any(|&l| ["404", "410"].iter().any(|code| error.contains(&i18n::text_in(l, HTTP_ERROR).replace("{code}", code))));
+    gone || [SHA_MISMATCH, INCOMPLETE, INCOMPLETE_KEPT].iter().any(|k| i18n::is(error, k))
 }
 
 pub fn writable(dir: &Path) -> Result<(), String> {
@@ -61,7 +77,7 @@ pub fn writable(dir: &Path) -> Result<(), String> {
 }
 
 pub fn downloads_dir() -> PathBuf {
-    std::env::temp_dir().join(crate::config::APP_NAME).join("downloads")
+    crate::config::storage().downloads.clone()
 }
 
 pub fn download_name(port: &str, tag: &str, asset: &str) -> String {
@@ -132,8 +148,8 @@ pub async fn download(
         }
         let response = match tokio::time::timeout(STALL, request.send()).await {
             Ok(Ok(r)) => r,
-            Ok(Err(_)) => return Err("Erro ao baixar: sem conexão.".into()),
-            Err(_) => return Err("O download não respondeu. Tente de novo.".into()),
+            Ok(Err(_)) => return Err(tr!("Erro ao baixar: sem conexão.")),
+            Err(_) => return Err(tr!("O download não respondeu. Tente de novo.")),
         };
         let status = response.status().as_u16();
         // Release downloads redirect to short-lived signed URLs; an expired one answers 401/403.
@@ -150,11 +166,11 @@ pub async fn download(
                 let _ = std::fs::remove_file(&part);
                 attempt += 1;
                 if attempt > 3 {
-                    return Err("Erro ao baixar: resposta inválida do servidor.".into());
+                    return Err(tr!("Erro ao baixar: resposta inválida do servidor."));
                 }
                 continue;
             }
-            code => return Err(format!("Erro ao baixar: HTTP {code}.")),
+            code => return Err(i18n::fill(HTTP_ERROR, &[("code", code.to_string())])),
         };
         if !append {
             let strong = crate::cache::header(&response, "etag").filter(|e| !e.starts_with("W/"));
@@ -175,15 +191,15 @@ pub async fn download(
         progress(done, total);
         loop {
             match tokio::time::timeout(STALL, stream.next()).await {
-                Err(_) => return Err("O download parou de responder. Tente de novo: ele continua de onde estava.".into()),
+                Err(_) => return Err(tr!("O download parou de responder. Tente de novo: ele continua de onde estava.")),
                 Ok(None) => break,
-                Ok(Some(Err(_))) => return Err("Erro ao baixar: a conexão caiu. Tente de novo: ele continua de onde estava.".into()),
+                Ok(Some(Err(_))) => return Err(tr!("Erro ao baixar: a conexão caiu. Tente de novo: ele continua de onde estava.")),
                 Ok(Some(Ok(chunk))) => {
                     done += chunk.len() as u64;
                     if done > limit {
                         drop(file);
                         let _ = std::fs::remove_file(&part);
-                        return Err("O pacote passou do tamanho publicado. Download cancelado.".into());
+                        return Err(i18n::text(PAST_SIZE));
                     }
                     file.write_all(&chunk).map_err(|e| io_message(&e))?;
                     if last.elapsed() >= Duration::from_millis(100) {
@@ -196,7 +212,7 @@ pub async fn download(
         progress(done, total);
         // Without a size from the release (GitLab, Codeberg), the server's own length is the check.
         if size.is_none() && total.is_some_and(|t| t != done) {
-            return Err("Download incompleto. Tente de novo: ele continua de onde estava.".into());
+            return Err(i18n::text(INCOMPLETE_KEPT));
         }
         break;
     }
@@ -225,11 +241,11 @@ pub fn verify(path: &Path, size: Option<u64>, sha256: Option<&str>) -> Result<()
     };
     let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     if size.is_some_and(|s| s != len) {
-        return fail("Download incompleto. Tente de novo.");
+        return fail(&i18n::text(INCOMPLETE));
     }
     if let Some(expected) = sha256 {
         if !sha256_file(path).map_err(|e| e.to_string())?.eq_ignore_ascii_case(expected) {
-            return fail("O arquivo baixado não confere com o SHA-256 publicado.");
+            return fail(&i18n::text(SHA_MISMATCH));
         }
     }
     Ok(())
@@ -243,8 +259,8 @@ const MAX_ENTRIES: usize = 50_000;
 
 fn zip_error(e: zip::result::ZipError) -> String {
     match e {
-        zip::result::ZipError::UnsupportedArchive(_) => "O pacote usa um tipo de compressão que o launcher não abre. Avise o autor do port.".into(),
-        _ => "O pacote baixado não é um .zip válido.".into(),
+        zip::result::ZipError::UnsupportedArchive(_) => i18n::text(COMPRESSION),
+        _ => i18n::text(NOT_A_ZIP),
     }
 }
 
@@ -262,13 +278,13 @@ pub fn zip_entries(archive: &mut zip::ZipArchive<std::fs::File>, zip_len: u64) -
     for i in 0..archive.len() {
         let entry = archive.by_index(i).map_err(zip_error)?;
         let Some(path) = entry.enclosed_name() else {
-            return Err("O pacote tem um caminho que sai da pasta de destino. Instalação cancelada.".into());
+            return Err(i18n::text(LEAVES_FOLDER));
         };
         unpacked = unpacked.saturating_add(entry.size());
         entries.push((normalized(&path), entry.is_dir()));
     }
     if unpacked > unpack_limit(zip_len) {
-        return Err("O pacote descompacta para um tamanho fora do normal. Instalação cancelada.".into());
+        return Err(i18n::text(UNPACKS_HUGE));
     }
     Ok(entries)
 }
@@ -280,12 +296,12 @@ pub fn copy_entry<R: std::io::Read>(entry: &mut zip::read::ZipFile<'_, R>, out: 
     // Sem código do Windows o erro é do próprio zip (dado quebrado): começa com "O pacote", então o arquivo baixado é apagado.
     let corrupt = |e: std::io::Error| match e.raw_os_error() {
         Some(_) => io_message(&e),
-        None => format!("O pacote baixado está corrompido ({rel}). Tente de novo para baixar outra vez."),
+        None => i18n::fill(CORRUPT, &[("rel", rel.to_string())]),
     };
     std::io::copy(&mut (&mut *entry).take(declared), out).map_err(corrupt)?;
     // Uma leitura além do tamanho declarado faz o zip conferir o CRC, que o `take` acima pularia.
     if entry.read(&mut [0u8; 1]).map_err(corrupt)? > 0 {
-        return Err(format!("O pacote baixado está corrompido ({rel}). Tente de novo para baixar outra vez."));
+        return Err(i18n::fill(CORRUPT, &[("rel", rel.to_string())]));
     }
     Ok(())
 }
@@ -293,9 +309,9 @@ pub fn copy_entry<R: std::io::Read>(entry: &mut zip::read::ZipFile<'_, R>, out: 
 pub fn extract(zip_path: &Path, dest: &Path, exe_names: &[String], clean_dirs: &[String]) -> Result<String, String> {
     let file = std::fs::File::open(zip_path).map_err(|e| io_message(&e))?;
     let zip_len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let mut archive = zip::ZipArchive::new(file).map_err(|_| "O pacote baixado não é um .zip válido.".to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|_| i18n::text(NOT_A_ZIP))?;
     if archive.len() > MAX_ENTRIES {
-        return Err(format!("O pacote tem arquivos demais ({}). Instalação cancelada.", archive.len()));
+        return Err(i18n::fill(TOO_MANY, &[("count", archive.len().to_string())]));
     }
     let entries = zip_entries(&mut archive, zip_len)?;
     let top = single_top(&entries, exe_names);
@@ -321,13 +337,13 @@ pub fn extract(zip_path: &Path, dest: &Path, exe_names: &[String], clean_dirs: &
         (Some(p), _) => (*p).clone(),
         (None, false) => {
             let name = zip_path.file_name().unwrap_or_default().to_string_lossy();
-            return Err(format!("O pacote {name} não tem o {}. Tente outra versão.", exe_names[0]));
+            return Err(i18n::fill(MISSING_EXE, &[("name", name.to_string()), ("exe", exe_names[0].clone())]));
         }
         (None, true) => exe_files
             .iter()
             .min_by_key(|p| p.matches('/').count())
             .map(|p| (*p).clone())
-            .ok_or("O pacote não tem nenhum .exe.")?,
+            .ok_or_else(|| i18n::text(NO_EXE))?,
     };
     std::fs::create_dir_all(dest).map_err(|e| io_message(&e))?;
     for dir in clean_dirs {
@@ -622,7 +638,7 @@ pub fn install_zip(zip_path: &Path, dest: &Path, exe_names: &[String], clean_dir
 pub fn rollback_dir(dest: &Path, clean_dirs: &[String], keep_dirs: &[String], exe: &str) -> Result<(), String> {
     let old = sibling(dest, "old");
     if !old.is_dir() {
-        return Err("A versão anterior não está mais no PC.".into());
+        return Err(tr!("A versão anterior não está mais no PC."));
     }
     carry(dest, &old, clean_dirs, keep_dirs, exe)?;
     let tmp = sibling(dest, "swap");
@@ -641,7 +657,7 @@ pub fn rollback_exe(dest_dir: &Path, name: &str) -> Result<(), String> {
     let target = dest_dir.join(name);
     let bak = sibling(&target, "bak");
     if !bak.is_file() {
-        return Err("A versão anterior não está mais no PC.".into());
+        return Err(tr!("A versão anterior não está mais no PC."));
     }
     let tmp = sibling(&target, "swap");
     rename(&target, &tmp).map_err(|e| swap_message(&e))?;
@@ -671,28 +687,27 @@ pub fn is_link(meta: &std::fs::Metadata) -> bool {
 /// launcher's own folders) or a folder that holds one of them.
 pub fn uninstall_target(game_dir: &Path, subdir: &str, exe: &str, ours: &[PathBuf]) -> Result<PathBuf, String> {
     use std::path::Component;
-    const REFUSED: &str = "Por segurança, nada foi apagado";
     let mut parts = Path::new(subdir).components();
     let (Some(Component::Normal(name)), None) = (parts.next(), parts.next()) else {
-        return Err(format!("A pasta deste port na nossa lista não é uma pasta simples. {REFUSED}."));
+        return Err(tr!("A pasta deste port na nossa lista não é uma pasta simples. Por segurança, nada foi apagado."));
     };
     if !matches!(Path::new(exe).components().next(), Some(Component::Normal(first)) if first.eq_ignore_ascii_case(name)) {
-        return Err(format!("A instalação registrada não fica na pasta deste port. {REFUSED}."));
+        return Err(tr!("A instalação registrada não fica na pasta deste port. Por segurança, nada foi apagado."));
     }
     let game = std::fs::canonicalize(game_dir).map_err(|e| io_message(&e))?;
     let target = game_dir.join(name);
-    let meta = std::fs::symlink_metadata(&target).map_err(|_| "A pasta do port não está mais na pasta do jogo.".to_string())?;
+    let meta = std::fs::symlink_metadata(&target).map_err(|_| tr!("A pasta do port não está mais na pasta do jogo."))?;
     if is_link(&meta) || !meta.is_dir() {
-        return Err(format!("A pasta do port é um atalho para outro lugar. {REFUSED}."));
+        return Err(tr!("A pasta do port é um atalho para outro lugar. Por segurança, nada foi apagado."));
     }
     let real = std::fs::canonicalize(&target).map_err(|e| io_message(&e))?;
     if real == game || real.parent() != Some(game.as_path()) {
-        return Err(format!("A pasta do port não fica dentro da pasta do jogo. {REFUSED}."));
+        return Err(tr!("A pasta do port não fica dentro da pasta do jogo. Por segurança, nada foi apagado."));
     }
     for own in ours {
         let own = std::fs::canonicalize(own).unwrap_or_else(|_| own.clone());
         if own.starts_with(&real) || real.starts_with(&own) {
-            return Err(format!("A pasta do port é uma pasta do launcher. {REFUSED}."));
+            return Err(tr!("A pasta do port é uma pasta do launcher. Por segurança, nada foi apagado."));
         }
     }
     Ok(real)
@@ -1201,6 +1216,21 @@ mod tests {
         assert!(changed_binaries(&dest).is_empty(), "a missing file is no threat");
         std::fs::write(dest.join(RECORD), "vodka.exe\nsl.interposer.dll").unwrap();
         assert!(changed_binaries(&dest).is_empty(), "installs from before the hashes are not checked");
+    }
+
+    #[test]
+    fn failures_are_told_apart_in_every_language() {
+        for l in i18n::Lang::ALL {
+            let say = |key: &str| i18n::text_in(l, key).replace("{code}", "404").replace("{rel}", "a.dll").replace("{count}", "9").replace("{name}", "p.zip").replace("{exe}", "p.exe");
+            for key in [NOT_A_ZIP, COMPRESSION, LEAVES_FOLDER, UNPACKS_HUGE, CORRUPT, TOO_MANY, MISSING_EXE, NO_EXE, PAST_SIZE, DISK_FULL] {
+                assert!(bad_download(&say(key)), "{l:?} {key}");
+            }
+            for key in [HTTP_ERROR, SHA_MISMATCH, INCOMPLETE, INCOMPLETE_KEPT] {
+                assert!(source_changed(&say(key)) && !bad_download(&say(key)), "{l:?} {key}");
+            }
+            assert!(!source_changed(&i18n::text_in(l, HTTP_ERROR).replace("{code}", "500")), "{l:?}");
+            assert!(!source_changed(&i18n::text_in(l, "Erro ao baixar: sem conexão.")), "{l:?}");
+        }
     }
 
     #[test]

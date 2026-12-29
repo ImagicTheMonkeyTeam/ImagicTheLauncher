@@ -22,11 +22,13 @@ import {
     refetchCatalog,
     refreshBoot,
     setWizardOpen,
+    storageInfo,
     updateCheckFailed
 } from '@/launcher/store';
 import type { GameCopy, Issue, Vendor } from '@/launcher/types';
 import { call, inTauri, pickFolder, reason } from '@/lib/api';
 import { decimal } from '@/lib/format';
+import { t } from '@/lib/i18n';
 
 type Choice = 'auto' | 'nvidia' | 'amd';
 
@@ -34,7 +36,11 @@ type Choice = 'auto' | 'nvidia' | 'amd';
 const save = (run: () => Promise<unknown>) =>
     run()
         .catch((error) =>
-            pushBanner({ id: 'settings-err', tone: 'danger', text: `Não foi possível salvar: ${reason(error)}` })
+            pushBanner({
+                id: 'settings-err',
+                tone: 'danger',
+                text: t('Não foi possível salvar: {error}', { error: reason(error) })
+            })
         )
         .finally(() => refreshBoot().catch(() => null));
 
@@ -43,6 +49,9 @@ export function SettingsPage() {
         () => boot()?.settings.gameDir,
         () => call<Issue[]>('game_check').catch(() => [] as Issue[])
     );
+    const [storage] = createResource(storageInfo);
+    const openData = () =>
+        call('data_open').catch((error) => pushBanner({ id: 'data-open', tone: 'danger', text: reason(error) }));
     const vendorChoice = (): Choice => (boot()?.settings.vendor as Choice | null) ?? 'auto';
 
     const setVendor = (value: Choice) =>
@@ -53,7 +62,11 @@ export function SettingsPage() {
 
     return (
         <section class="flex min-h-0 flex-1 animate-appear flex-col gap-5">
-            <PageHeader icon={settings} title="Configurações" subtitle="Pasta do jogo, placa de vídeo e launcher" />
+            <PageHeader
+                icon={settings}
+                title={t('Configurações')}
+                subtitle={t('Pasta do jogo, placa de vídeo e launcher')}
+            />
             <div class="-mx-2 -mt-2 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-2 pt-2 pb-6">
                 <GameFolder onChange={refetch} />
                 <Show when={boot()?.settings.gameDir}>
@@ -63,7 +76,7 @@ export function SettingsPage() {
                             fallback={
                                 <div class="flex h-12 items-center gap-3 rounded-field px-4 text-sm panel">
                                     <Glyph svg={check} class="size-4 text-ok" />
-                                    Pasta do jogo completa.
+                                    {t('Pasta do jogo completa.')}
                                 </div>
                             }
                         >
@@ -81,19 +94,37 @@ export function SettingsPage() {
                         </Show>
                     </div>
                 </Show>
-                <SectionTitle>Placa de vídeo</SectionTitle>
+                <div class="flex items-center justify-between gap-4 rounded-field px-4 py-2 panel">
+                    <span class="text-sm text-soft">{t('Idioma')}</span>
+                    <Segmented
+                        items={[
+                            { value: 'auto', label: t('O do Windows') },
+                            { value: 'pt', label: 'Português' },
+                            { value: 'en', label: 'English' },
+                            { value: 'es', label: 'Español' }
+                        ]}
+                        active={boot()?.settings.language ?? 'auto'}
+                        onSelect={(value) =>
+                            save(async () => {
+                                await call('set_language', { language: value === 'auto' ? null : value });
+                                refetchCatalog();
+                            })
+                        }
+                    />
+                </div>
+                <SectionTitle>{t('Placa de vídeo')}</SectionTitle>
                 <FactList
                     items={[
-                        { label: 'Placa', value: boot()?.system.gpu ?? 'Não detectada' },
-                        { label: 'Memória de vídeo', value: `${decimal(boot()?.system.vramGb)} GB` },
-                        { label: 'Memória RAM', value: `${decimal(boot()?.system.ramGb)} GB` }
+                        { label: t('Placa'), value: boot()?.system.gpu ?? t('Não detectada') },
+                        { label: t('Memória de vídeo'), value: `${decimal(boot()?.system.vramGb)} GB` },
+                        { label: t('Memória RAM'), value: `${decimal(boot()?.system.ramGb)} GB` }
                     ]}
                 />
                 <div class="flex items-center justify-between gap-4 rounded-field px-4 py-2 panel">
-                    <span class="text-sm text-soft">Pacote dos ports</span>
+                    <span class="text-sm text-soft">{t('Pacote dos ports')}</span>
                     <Segmented
                         items={[
-                            { value: 'auto', label: 'Automático' },
+                            { value: 'auto', label: t('Automático') },
                             { value: 'nvidia', label: 'NVIDIA' },
                             { value: 'amd', label: 'AMD' }
                         ]}
@@ -102,32 +133,52 @@ export function SettingsPage() {
                     />
                 </div>
                 <PcCheck />
-                <SectionTitle>Ports</SectionTitle>
+                <SectionTitle>{t('Ports')}</SectionTitle>
                 <div class="flex items-center justify-between gap-4 rounded-field px-4 py-3 panel">
                     <label for="auto-update" class="flex flex-col gap-1">
-                        <span class="text-sm text-ink">Atualizar os ports instalados sozinho</span>
+                        <span class="text-sm text-ink">{t('Atualizar os ports instalados sozinho')}</span>
                         <span class="text-xs text-soft">
-                            Quando o launcher abre e a cada 15 minutos, um port por vez. Saves e configurações ficam.
-                            Port fixado numa versão e port aberto ficam como estão. Desligado, só avisa.
+                            {t(
+                                'Quando o launcher abre e a cada 15 minutos, um port por vez. Saves e configurações ficam. Port fixado numa versão e port aberto ficam como estão. Desligado, só avisa.'
+                            )}
                         </span>
                     </label>
                     <Toggle
                         id="auto-update"
-                        label="Atualizar os ports instalados sozinho"
+                        label={t('Atualizar os ports instalados sozinho')}
                         checked={autoUpdate()}
                         onChange={(on) => save(() => call('set_auto_update', { on }))}
+                    />
+                </div>
+                <SectionTitle>{t('Controle')}</SectionTitle>
+                <div class="flex items-center justify-between gap-4 rounded-field px-4 py-3 panel">
+                    <label for="gamepad" class="flex flex-col gap-1">
+                        <span class="text-sm text-ink">{t('Usar o launcher com controle')}</span>
+                        <span class="text-xs text-soft">
+                            {t(
+                                'Direcional ou analógico movem, A aciona, B volta, LB e RB trocam de página, Y vai para a busca e os gatilhos rolam. Com um port aberto, o controle fica só no jogo.'
+                            )}
+                        </span>
+                    </label>
+                    <Toggle
+                        id="gamepad"
+                        label={t('Usar o launcher com controle')}
+                        checked={boot()?.settings.gamepad ?? true}
+                        onChange={(on) => save(() => call('set_gamepad', { on }))}
                     />
                 </div>
                 <SectionTitle>Discord</SectionTitle>
                 <div class="flex items-center justify-between gap-4 rounded-field px-4 py-3 panel">
                     <label for="discord" class="flex flex-col gap-1">
                         <span class="text-sm text-ink">
-                            Mostrar no Discord que você está no launcher e o port aberto
+                            {t('Mostrar no Discord que você está no launcher e o port aberto')}
                         </span>
                         <span class="text-xs text-soft">
                             {boot()?.discordReady
-                                ? 'Só "No ImagicTheLauncher", o nome do port e o tempo de jogo, pelo Discord aberto neste PC.'
-                                : 'Ainda indisponível nesta versão do launcher.'}
+                                ? t(
+                                      'Só "No ImagicTheLauncher", o nome do port e o tempo de jogo, pelo Discord aberto neste PC.'
+                                  )
+                                : t('Ainda indisponível nesta versão do launcher.')}
                         </span>
                     </label>
                     <Toggle
@@ -138,33 +189,56 @@ export function SettingsPage() {
                         onChange={(on) => save(() => call('set_discord', { on }))}
                     />
                 </div>
-                <SectionTitle>Backups de saves</SectionTitle>
+                <SectionTitle>{t('Backups de saves')}</SectionTitle>
                 <div class="flex items-center justify-between gap-4 rounded-field px-4 py-2 panel">
-                    <span class="text-sm text-soft">Guardar por port, no máximo</span>
+                    <span class="text-sm text-soft">{t('Guardar por port, no máximo')}</span>
                     <Segmented
-                        items={[3, 5, 10, 20].map((n) => ({ value: String(n), label: `${n} backups` }))}
+                        items={[3, 5, 10, 20].map((n) => ({ value: String(n), label: t('{n} backups', { n }) }))}
                         active={String(boot()?.settings.backupKeep ?? 10)}
                         onSelect={(value) => save(() => call('set_backup_keep', { keep: Number(value) }))}
                     />
                 </div>
                 <DiskSpace />
-                <SectionTitle>Suporte</SectionTitle>
+                <SectionTitle>{t('Dados do launcher')}</SectionTitle>
+                <div class="flex items-center justify-between gap-4 rounded-field px-4 py-3 panel">
+                    <span class="flex min-w-0 flex-col gap-1">
+                        <span class="text-sm text-ink">
+                            {storage()?.portable ? t('Modo portátil') : t('Modo normal')}
+                        </span>
+                        <span class="text-xs text-soft">
+                            {storage()?.portable
+                                ? t(
+                                      'Preferências, backups, logs, cache e downloads ficam nesta pasta, ao lado do programa.'
+                                  )
+                                : t(
+                                      'Preferências, backups, logs e cache ficam nesta pasta. Os downloads ficam na pasta temporária do Windows.'
+                                  )}
+                        </span>
+                        <span class="text-xs break-all text-second">{storage()?.dir ?? '—'}</span>
+                        <Show when={storage()?.warning}>{(w) => <span class="text-xs text-bad">{w()}</span>}</Show>
+                    </span>
+                    <Button kind="outline" onClick={openData}>
+                        {t('Abrir pasta')}
+                    </Button>
+                </div>
+                <SectionTitle>{t('Suporte')}</SectionTitle>
                 <div class="flex items-center justify-between gap-4 rounded-field px-4 py-3 panel">
                     <span class="flex flex-col gap-1">
-                        <span class="text-sm text-ink">Empacotar logs para pedir ajuda</span>
+                        <span class="text-sm text-ink">{t('Empacotar logs para pedir ajuda')}</span>
                         <span class="text-xs text-soft">
-                            Um .zip com os logs do launcher e dos ports e um resumo do PC. Sem seu nome de usuário, sem
-                            o nome do PC e sem senhas ou tokens; a pasta pessoal vira %USERPROFILE%.
+                            {t(
+                                'Um .zip com os logs do launcher e dos ports e um resumo do PC. Sem seu nome de usuário, sem o nome do PC e sem senhas ou tokens; a pasta pessoal vira %USERPROFILE%.'
+                            )}
                         </span>
                     </span>
                     <Button kind="outline" disabled={packing()} onClick={packLogs}>
-                        {packing() ? 'Empacotando…' : 'Empacotar logs'}
+                        {packing() ? t('Empacotando…') : t('Empacotar logs')}
                     </Button>
                 </div>
                 <SectionTitle
                     actions={
                         <Button kind="outline" onClick={() => setWizardOpen(true)}>
-                            Abrir assistente
+                            {t('Abrir assistente')}
                         </Button>
                     }
                 >
@@ -172,20 +246,22 @@ export function SettingsPage() {
                 </SectionTitle>
                 <FactList
                     items={[
-                        { label: 'Versão', value: `v${boot()?.version ?? '—'}` },
+                        { label: t('Versão'), value: `v${boot()?.version ?? '—'}` },
                         {
-                            label: 'Lista de ports',
-                            value: { remoto: 'Atualizada', cache: 'Guardada', embutido: 'Embutida' }[
+                            label: t('Lista de ports'),
+                            value: { remoto: t('Atualizada'), cache: t('Guardada'), embutido: t('Embutida') }[
                                 manifest()?.source ?? 'embutido'
                             ]
                         },
                         {
-                            label: 'Atualização automática',
+                            label: t('Atualização automática'),
                             value: !boot()?.publicRepo
-                                ? 'Canal não configurado'
-                                : updateCheckFailed()
-                                  ? 'Ligada · não foi possível checar agora'
-                                  : 'Ligada'
+                                ? t('Canal não configurado')
+                                : storage()?.portable
+                                  ? t('Só avisa (versão portátil)')
+                                  : updateCheckFailed()
+                                    ? t('Ligada · não foi possível checar agora')
+                                    : t('Ligada')
                         }
                     ]}
                 />
@@ -221,7 +297,7 @@ export function GameFolder(props: { onChange?: () => void }) {
             setSearching(true);
             const found = await call<GameCopy[]>('game_detect').finally(() => setSearching(false));
             setCopies(found);
-            setNote(found.length ? null : 'Não achamos a pasta do jogo. Escolha manualmente.');
+            setNote(found.length ? null : t('Não achamos a pasta do jogo. Escolha manualmente.'));
         });
 
     const use = (dir: string) =>
@@ -236,46 +312,50 @@ export function GameFolder(props: { onChange?: () => void }) {
                 actions={
                     <div class="flex gap-2">
                         <Button kind="outline" disabled={searching()} onClick={detect}>
-                            {searching() ? 'Procurando…' : 'Detectar'}
+                            {searching() ? t('Procurando…') : t('Detectar')}
                         </Button>
                         <Button kind="outline" disabled={!inTauri} onClick={choose}>
-                            Escolher pasta
+                            {t('Escolher pasta')}
                         </Button>
                     </div>
                 }
             >
-                Pasta do jogo
+                {t('Pasta do jogo')}
             </SectionTitle>
             <FactList
                 items={[
-                    { label: 'Pasta', value: boot()?.settings.gameDir ?? 'Não escolhida' },
-                    { label: 'Versão do jogo', value: boot()?.game?.version ?? '—' }
+                    { label: t('Pasta'), value: boot()?.settings.gameDir ?? t('Não escolhida') },
+                    { label: t('Versão do jogo'), value: boot()?.game?.version ?? '—' }
                 ]}
             />
             <Show when={note()}>{(n) => <Note>{n()}</Note>}</Show>
             <Show when={copies().length === 1 && copies()[0].dir === boot()?.settings.gameDir}>
-                <Note>Achamos só esta cópia do jogo, e é a que já está em uso.</Note>
+                <Note>{t('Achamos só esta cópia do jogo, e é a que já está em uso.')}</Note>
             </Show>
             <Show when={copies().length > 1 || (copies().length === 1 && copies()[0].dir !== boot()?.settings.gameDir)}>
                 <div class="flex flex-col gap-1.5">
                     <span class="text-sm text-soft">
                         {copies().length > 1
-                            ? `Achamos ${copies().length} cópias do jogo (pelo MicrosoftGame.config). Escolha qual usar.`
-                            : 'Achamos esta cópia do jogo (pelo MicrosoftGame.config), diferente da pasta em uso.'}
+                            ? t('Achamos {n} cópias do jogo (pelo MicrosoftGame.config). Escolha qual usar.', {
+                                  n: copies().length
+                              })
+                            : t('Achamos esta cópia do jogo (pelo MicrosoftGame.config), diferente da pasta em uso.')}
                     </span>
                     <For each={copies()}>
                         {(copy) => (
                             <div class="flex h-12 shrink-0 items-center gap-3 rounded-field px-4 text-sm panel">
                                 <span class="min-w-0 flex-1 truncate">{copy.dir}</span>
                                 <span class="text-xs text-soft tabular-nums">
-                                    {copy.version ? `versão ${copy.version}` : 'versão desconhecida'}
+                                    {copy.version
+                                        ? t('versão {version}', { version: copy.version })
+                                        : t('versão desconhecida')}
                                 </span>
                                 <Show
                                     when={copy.dir !== boot()?.settings.gameDir}
                                     fallback={<Glyph svg={check} class="size-4 text-ok" />}
                                 >
                                     <Button kind="outline" onClick={() => use(copy.dir)}>
-                                        Usar esta
+                                        {t('Usar esta')}
                                     </Button>
                                 </Show>
                             </div>

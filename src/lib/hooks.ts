@@ -10,6 +10,9 @@ const reachable = (box: HTMLElement) =>
         (el) => !el.matches(':disabled, [tabindex="-1"]')
     );
 
+/** The dialog in front, if any. */
+export const topModal = () => stack.at(-1);
+
 window.addEventListener(
     'keydown',
     (event) => {

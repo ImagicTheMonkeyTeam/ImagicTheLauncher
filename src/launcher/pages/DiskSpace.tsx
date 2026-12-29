@@ -7,17 +7,18 @@ import { busy, playing, pushBanner, refreshBoot } from '@/launcher/store';
 import type { DiskUsage } from '@/launcher/types';
 import { call, reason, settled } from '@/lib/api';
 import { size } from '@/lib/format';
+import { t } from '@/lib/i18n';
 
 type Clear = 'downloads_clear' | 'previous_clear';
 
 const ASK: Record<Clear, { title: string; text: string }> = {
     downloads_clear: {
-        title: 'Apagar downloads guardados?',
-        text: 'Saem os pacotes baixados e os downloads pela metade. Quem estava pela metade começa do zero.'
+        title: /* t */ 'Apagar downloads guardados?',
+        text: /* t */ 'Saem os pacotes baixados e os downloads pela metade. Quem estava pela metade começa do zero.'
     },
     previous_clear: {
-        title: 'Apagar versões anteriores?',
-        text: 'Saem as versões guardadas de todos os ports. "Voltar para a anterior" deixa de funcionar sem baixar de novo. Saves, mods e backups não são apagados.'
+        title: /* t */ 'Apagar versões anteriores?',
+        text: /* t */ 'Saem as versões guardadas de todos os ports. "Voltar para a anterior" deixa de funcionar sem baixar de novo. Saves, mods e backups não são apagados.'
     }
 };
 
@@ -30,10 +31,10 @@ export function DiskSpace() {
     const [asking, setAsking] = createSignal<Clear | null>(null);
     const [clearing, setClearing] = createSignal(false);
     const locked = () => clearing() || busy() || !!playing() || usage.loading;
-    const previous = () => (settled(usage)?.ports ?? []).reduce((t, p) => t + p.previous, 0);
+    const previous = () => (settled(usage)?.ports ?? []).reduce((sum, p) => sum + p.previous, 0);
     const total = () => {
         const u = settled(usage);
-        return u ? u.ports.reduce((t, p) => t + p.current + p.previous, u.backups + u.downloads) : 0;
+        return u ? u.ports.reduce((sum, p) => sum + p.current + p.previous, u.backups + u.downloads) : 0;
     };
     const clear = async (command: Clear) => {
         setClearing(true);
@@ -57,22 +58,22 @@ export function DiskSpace() {
                         disabled={usage.loading}
                         onClick={() => (asked() ? refetch() : setAsked(true))}
                     >
-                        {usage.loading ? 'Calculando…' : asked() ? 'Calcular de novo' : 'Calcular'}
+                        {usage.loading ? t('Calculando…') : asked() ? t('Calcular de novo') : t('Calcular')}
                     </Button>
                 }
             >
-                Espaço em disco
+                {t('Espaço em disco')}
             </SectionTitle>
             <Show when={usage.state === 'errored'}>
-                <Note>Não foi possível calcular. {reason(usage.error)}</Note>
+                <Note>{t('Não foi possível calcular. {error}', { error: reason(usage.error) })}</Note>
             </Show>
             <Show when={settled(usage)}>
                 {(u) => (
                     <div class="flex flex-col gap-1.5">
                         <div class="grid shrink-0 grid-cols-[1fr_7rem_7rem] gap-3 px-4 text-caption font-medium text-soft">
                             <span />
-                            <span class="text-right">Tamanho</span>
-                            <span class="text-right">Anterior</span>
+                            <span class="text-right">{t('Tamanho')}</span>
+                            <span class="text-right">{t('Anterior')}</span>
                         </div>
                         <For each={u().ports}>
                             {(p) => (
@@ -86,21 +87,23 @@ export function DiskSpace() {
                             )}
                         </For>
                         <div class={ROW}>
-                            <span>Backups de saves</span>
+                            <span>{t('Backups de saves')}</span>
                             <span class="text-right tabular-nums">{size(u().backups)}</span>
                         </div>
                         <div class={ROW}>
-                            <span>Downloads guardados</span>
+                            <span>{t('Downloads guardados')}</span>
                             <span class="text-right tabular-nums">{size(u().downloads)}</span>
                         </div>
                         <div class={ROW}>
-                            <b class="text-strong">Total</b>
+                            <b class="text-strong">{t('Total')}</b>
                             <b class="text-right text-strong tabular-nums">{size(total())}</b>
                         </div>
                         <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-1">
                             <span class="text-xs text-soft">
                                 {u()
-                                    .disks.map((d) => `${size(d.free)} livres em ${d.name}`)
+                                    .disks.map((d) =>
+                                        t('{size} livres em {disk}', { size: size(d.free), disk: d.name })
+                                    )
                                     .join(' · ')}
                             </span>
                             <div class="flex gap-2">
@@ -109,14 +112,14 @@ export function DiskSpace() {
                                     disabled={locked() || !u().downloads}
                                     onClick={() => setAsking('downloads_clear')}
                                 >
-                                    Limpar downloads
+                                    {t('Limpar downloads')}
                                 </Button>
                                 <Button
                                     kind="outline"
                                     disabled={locked() || !previous()}
                                     onClick={() => setAsking('previous_clear')}
                                 >
-                                    Limpar versões anteriores
+                                    {t('Limpar versões anteriores')}
                                 </Button>
                             </div>
                         </div>
@@ -126,12 +129,12 @@ export function DiskSpace() {
             <Show when={asking()} keyed>
                 {(command) => (
                     <Modal
-                        title={ASK[command].title}
+                        title={t(ASK[command].title)}
                         onClose={() => setAsking(null)}
                         actions={
                             <>
                                 <Button kind="outline" onClick={() => setAsking(null)}>
-                                    Cancelar
+                                    {t('Cancelar')}
                                 </Button>
                                 <Button
                                     kind="danger"
@@ -140,12 +143,12 @@ export function DiskSpace() {
                                         clear(command);
                                     }}
                                 >
-                                    Limpar
+                                    {t('Limpar')}
                                 </Button>
                             </>
                         }
                     >
-                        <p>{ASK[command].text}</p>
+                        <p>{t(ASK[command].text)}</p>
                     </Modal>
                 )}
             </Show>

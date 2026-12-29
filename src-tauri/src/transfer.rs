@@ -129,11 +129,11 @@ fn io(e: std::io::Error) -> String {
 fn copy_saves(from: &Path, to: &Path, protected: &[PathBuf], now: u64) -> Result<(), String> {
     saves::guard(to, protected)?;
     if nested(&key(from), &key(to)) {
-        return Err("Os dois ports usam a mesma pasta de saves: não há o que trazer.".into());
+        return Err(tr!("Os dois ports usam a mesma pasta de saves: não há o que trazer."));
     }
     let source = found(from);
     if source.files.is_empty() {
-        return Err("O port de origem não tem saves.".into());
+        return Err(tr!("O port de origem não tem saves."));
     }
     let staged = PathBuf::from(format!("{}.trazendo", to.display()));
     let _ = std::fs::remove_dir_all(&staged);
@@ -175,15 +175,15 @@ pub async fn saves_sources(app: State<'_, App>, id: String) -> Res<Sources> {
 #[tauri::command]
 pub async fn saves_transfer(app: State<'_, App>, id: String, from: String) -> Res<bool> {
     let port = app.port(&id)?;
-    let _guard = app.claim(format!("a cópia de saves para o {}", port.name), "Feche o jogo antes de trazer saves.")?;
+    let _guard = app.claim(tr!("a cópia de saves para o {name}", name = port.name), &tr!("Feche o jogo antes de trazer saves."))?;
     let game = app.game_dir()?;
     let ports = listed(&app);
     let keep = app.backup_keep();
     let protected = crate::protected_dirs(&game, &port);
     tokio::task::spawn_blocking(move || {
         let list = sources_of(&ports, &id, &game, &env);
-        let source = list.sources.iter().find(|s| s.id == from).ok_or("Esse port não tem saves para trazer.")?;
-        let dest = list.dir.as_deref().map(PathBuf::from).ok_or("Não sabemos onde este port guarda os saves.")?;
+        let source = list.sources.iter().find(|s| s.id == from).ok_or_else(|| tr!("Esse port não tem saves para trazer."))?;
+        let dest = list.dir.as_deref().map(PathBuf::from).ok_or_else(|| tr!("Não sabemos onde este port guarda os saves."))?;
         // Its own kind of backup ("trazer"): it never rotates out, and "Restaurar" undoes the copy.
         let kept = saves::backup(&dest, &crate::backups_dir(&id), "trazer", true, config::now(), keep)?.is_some();
         copy_saves(Path::new(&source.dir), &dest, &protected, config::now()).map(|()| kept)

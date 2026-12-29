@@ -75,7 +75,7 @@ fn mask_ipv4(text: &str) -> String {
             let ends = j >= b.len() || !(b[j].is_ascii_alphanumeric() || (b[j] == b'.' && b.get(j + 1).is_some_and(u8::is_ascii_digit)));
             // Only a version label right before it, on the same line, keeps it.
             let label = text[text[..i].rfind('\n').map_or(0, |p| p + 1)..i].trim_end().trim_end_matches([':', '=']).trim_end().to_lowercase();
-            let version = ["versão", "versao", "version", "versão do jogo"].iter().any(|w| label.ends_with(w));
+            let version = ["versão", "versao", "version", "versión", "versão do jogo", "versión del juego"].iter().any(|w| label.ends_with(w));
             if parts == 4 && ends && !version && !text[i..j].starts_with("127.") && &text[i..j] != "0.0.0.0" {
                 out.push_str(&text[last..i]);
                 out.push_str("[ip]");
@@ -214,6 +214,14 @@ pub fn pack(logs_dir: &Path, summary: &str, out_dir: &Path, private: &Private, s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_game_version_stays_readable_in_every_language() {
+        for l in crate::i18n::Lang::ALL {
+            let line = crate::i18n::text_in(l, "Versão do jogo: {version}").replace("{version}", "1.0.2.1");
+            assert!(mask_ipv4(&line).ends_with("1.0.2.1"), "{line}");
+        }
+    }
     use std::io::Read;
 
     fn private() -> Private {

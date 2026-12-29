@@ -12,8 +12,9 @@ import type { Pick } from '@/launcher/types';
 import { call, reason, settled } from '@/lib/api';
 import { decimal } from '@/lib/format';
 import { useModal } from '@/lib/hooks';
+import { t } from '@/lib/i18n';
 
-const STEPS = ['Pasta do jogo', 'Seu PC', 'Recomendado para este PC'];
+const STEPS = [/* t */ 'Pasta do jogo', /* t */ 'Seu PC', /* t */ 'Recomendado para este PC'];
 
 /** First-run assistant: game folder, the PC, and one port recommended with its reasons. */
 export function Wizard() {
@@ -40,14 +41,14 @@ export function Wizard() {
                 ref={box}
                 role="dialog"
                 aria-modal="true"
-                aria-label="Assistente de primeira vez"
+                aria-label={t('Assistente de primeira vez')}
                 class="relative flex max-h-[90vh] w-[44rem] animate-rise flex-col gap-5 rounded-card border border-edge bg-panel p-6 shadow-2xl"
             >
                 <header class="flex flex-col gap-1">
                     <span class="text-sm text-soft">
-                        Primeiros passos · {step() + 1} de {STEPS.length}
+                        {t('Primeiros passos · {step} de {total}', { step: step() + 1, total: STEPS.length })}
                     </span>
-                    <h2 class="heading text-2xl">{STEPS[step()]}</h2>
+                    <h2 class="heading text-2xl">{t(STEPS[step()])}</h2>
                     <div class="mt-2 flex gap-1.5">
                         <For each={STEPS}>
                             {(_, i) => <span class={`h-0.5 flex-1 ${i() <= step() ? 'dusk' : 'bg-line'}`} />}
@@ -58,18 +59,19 @@ export function Wizard() {
                     <Switch>
                         <Match when={step() === 0}>
                             <p class="text-soft">
-                                O launcher procura o jogo pelo MicrosoftGame.config em todos os discos. Se achar mais de
-                                uma cópia, escolha qual usar.
+                                {t(
+                                    'Diga onde está o seu jogo. O launcher procura em todos os discos; se achar mais de uma cópia, escolha qual usar.'
+                                )}
                             </p>
                             <GameFolder />
                         </Match>
                         <Match when={step() === 1}>
                             <FactList
                                 items={[
-                                    { label: 'Placa', value: sys()?.gpu ?? 'Não detectada' },
-                                    { label: 'Memória de vídeo', value: `${decimal(sys()?.vramGb)} GB` },
-                                    { label: 'Memória RAM', value: `${decimal(sys()?.ramGb)} GB` },
-                                    { label: 'Processador', value: sys()?.cpu ?? '—' }
+                                    { label: t('Placa'), value: sys()?.gpu ?? t('Não detectada') },
+                                    { label: t('Memória de vídeo'), value: `${decimal(sys()?.vramGb)} GB` },
+                                    { label: t('Memória RAM'), value: `${decimal(sys()?.ramGb)} GB` },
+                                    { label: t('Processador'), value: sys()?.cpu ?? '—' }
                                 ]}
                             />
                             <PcCheck />
@@ -77,15 +79,18 @@ export function Wizard() {
                         <Match when={step() === 2}>
                             <Switch>
                                 <Match when={pick.state === 'errored'}>
-                                    <Note>Não deu para recomendar agora. {reason(pick.error)}</Note>
+                                    <Note>
+                                        {t('Não deu para recomendar agora. {error}', { error: reason(pick.error) })}
+                                    </Note>
                                 </Match>
                                 <Match when={pick.loading}>
-                                    <Note>Comparando os ports com o seu PC…</Note>
+                                    <Note>{t('Comparando os ports com o seu PC…')}</Note>
                                 </Match>
                                 <Match when={settled(pick) === null}>
                                     <Note>
-                                        Pelos dados do PortWatch, nenhum port da lista cabe com folga no seu PC. Veja o
-                                        ranking para decidir.
+                                        {t(
+                                            'Pelos dados do PortWatch, nenhum port da lista cabe com folga no seu PC. Veja o ranking para decidir.'
+                                        )}
                                     </Note>
                                 </Match>
                                 <Match when={settled(pick)}>
@@ -114,12 +119,12 @@ export function Wizard() {
                 </div>
                 <footer class="flex items-center gap-3">
                     <Button kind="outline" onClick={() => close()}>
-                        Pular
+                        {t('Pular')}
                     </Button>
-                    <span class="flex-1 text-xs text-soft">Dá para abrir de novo em Configurações.</span>
+                    <span class="flex-1 text-xs text-soft">{t('Dá para abrir de novo em Configurações.')}</span>
                     <Show when={step() > 0}>
                         <Button kind="outline" onClick={() => setStep(step() - 1)}>
-                            Voltar
+                            {t('Voltar')}
                         </Button>
                     </Show>
                     <Show
@@ -132,7 +137,7 @@ export function Wizard() {
                                         disabled={pick.loading}
                                         onClick={() => close(() => setPage({ name: 'ranking' }))}
                                     >
-                                        {pick.loading ? 'Comparando…' : 'Ver ranking'}
+                                        {pick.loading ? t('Comparando…') : t('Ver ranking')}
                                     </Button>
                                 }
                             >
@@ -144,13 +149,13 @@ export function Wizard() {
                                             close(() => setPage({ name: 'port', id }));
                                         }}
                                     >
-                                        Abrir {p().name}
+                                        {t('Abrir {name}', { name: p().name })}
                                     </Button>
                                 )}
                             </Show>
                         }
                     >
-                        <Button onClick={() => setStep(step() + 1)}>Próximo</Button>
+                        <Button onClick={() => setStep(step() + 1)}>{t('Próximo')}</Button>
                     </Show>
                 </footer>
             </div>

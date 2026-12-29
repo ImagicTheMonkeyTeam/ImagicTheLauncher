@@ -8,6 +8,7 @@ import { Toggle } from '@/components/Toggle';
 import { boot, busy, playing, portName, pushBanner } from '@/launcher/store';
 import type { LocalInstalled, LocalPreview, ModsView, PickedMod } from '@/launcher/types';
 import { call, reason, settled } from '@/lib/api';
+import { t, tn } from '@/lib/i18n';
 
 /** "Instalar de um arquivo": pick, choose the port, see where each file goes, confirm. */
 export function InstallFromFile(props: { onDone: () => void }) {
@@ -37,14 +38,14 @@ export function InstallFromFile(props: { onDone: () => void }) {
         setWorking('install');
         try {
             const done = await call<LocalInstalled>('modfile_install', { port: port() });
-            const text = `${done.name} instalado no ${portName(port())}.`;
+            const text = t('{name} instalado no {port}.', { name: done.name, port: portName(port()) });
             // Waits for the person when something of theirs was left in place.
             pushBanner(
                 done.kept.length
                     ? {
                           id: 'modfile',
                           tone: 'primary',
-                          text: `${text} Mantivemos a sua configuração: ${done.kept.join(', ')}.`
+                          text: `${text} ${t('Mantivemos a sua configuração: {files}.', { files: done.kept.join(', ') })}`
                       }
                     : { id: 'modfile', tone: 'success', text }
             );
@@ -60,25 +61,25 @@ export function InstallFromFile(props: { onDone: () => void }) {
     return (
         <>
             <Button kind="outline" disabled={!!working() || busy() || !!playing()} onClick={pick}>
-                {working() === 'pick' ? 'Escolhendo…' : 'Instalar de um arquivo'}
+                {working() === 'pick' ? t('Escolhendo…') : t('Instalar de um arquivo')}
             </Button>
             {/* Outside the page header, which would otherwise be what the dialog centers on. */}
             <Portal>
                 <Show when={picked()}>
                     {(file) => (
                         <Modal
-                            title="Instalar de um arquivo"
+                            title={t('Instalar de um arquivo')}
                             onClose={() => working() !== 'install' && setPicked(null)}
                             actions={
                                 <>
                                     <Button kind="outline" disabled={!!working()} onClick={() => setPicked(null)}>
-                                        Cancelar
+                                        {t('Cancelar')}
                                     </Button>
                                     <Button
                                         disabled={!!working() || !settled(preview) || busy() || !!playing()}
                                         onClick={install}
                                     >
-                                        {working() === 'install' ? 'Instalando…' : 'Instalar'}
+                                        {working() === 'install' ? t('Instalando…') : t('Instalar')}
                                     </Button>
                                 </>
                             }
@@ -96,12 +97,12 @@ export function InstallFromFile(props: { onDone: () => void }) {
                                     <p class="text-bad">{reason(preview.error)}</p>
                                 </Match>
                                 <Match when={!settled(preview)}>
-                                    <p>Lendo o arquivo…</p>
+                                    <p>{t('Lendo o arquivo…')}</p>
                                 </Match>
                                 <Match when={settled(preview)}>
                                     {(p) => (
                                         <div class="flex max-h-[28vh] flex-col gap-2 overflow-y-auto">
-                                            <span>Grava em {portName(port())}:</span>
+                                            <span>{t('Grava em {name}:', { name: portName(port()) })}</span>
                                             <For each={p().files}>
                                                 {(f) => (
                                                     <div class="flex flex-col gap-1">
@@ -110,13 +111,14 @@ export function InstallFromFile(props: { onDone: () => void }) {
                                                         </code>
                                                         <Show when={f.keeps}>
                                                             <span class="text-ok">
-                                                                Você mudou este arquivo. O seu fica como está.
+                                                                {t('Você mudou este arquivo. O seu fica como está.')}
                                                             </span>
                                                         </Show>
                                                         <Show when={f.replaces && !f.keeps}>
                                                             <span class="text-warn">
-                                                                Substitui o arquivo que já está aí. Ele volta quando
-                                                                você remover o mod.
+                                                                {t(
+                                                                    'Substitui o arquivo que já está aí. Ele volta quando você remover o mod.'
+                                                                )}
                                                             </span>
                                                         </Show>
                                                     </div>
@@ -124,7 +126,9 @@ export function InstallFromFile(props: { onDone: () => void }) {
                                             </For>
                                             <Show when={p().leftOut.length}>
                                                 <span class="break-all">
-                                                    Ficam de fora (o port não carrega): {p().leftOut.join(', ')}
+                                                    {t('Ficam de fora (o port não carrega): {files}', {
+                                                        files: p().leftOut.join(', ')
+                                                    })}
                                                 </span>
                                             </Show>
                                         </div>
@@ -132,8 +136,9 @@ export function InstallFromFile(props: { onDone: () => void }) {
                                 </Match>
                             </Switch>
                             <p class="text-warn">
-                                O launcher não sabe de onde veio este arquivo. Mod é programa que roda no seu PC: só
-                                instale se confiar em quem fez. Ele não recebe atualização automática.
+                                {t(
+                                    'O launcher não sabe de onde veio este arquivo. Mod é programa que roda no seu PC: só instale se confiar em quem fez. Ele não recebe atualização automática.'
+                                )}
                             </p>
                         </Modal>
                     )}
@@ -170,19 +175,21 @@ export function LocalMods(props: { view: ModsView; port: string; onDone: () => v
                 {(m) => (
                     <article class="col-span-2 flex min-h-16 items-center gap-3 rounded-card px-4 py-3 text-sm panel">
                         <h2 class="min-w-0 truncate text-base heading">{m.name}</h2>
-                        <Tag tone="plain">do PC</Tag>
+                        <Tag tone="plain">{t('do PC')}</Tag>
                         <span class="flex-1 text-xs text-soft">
-                            {1 + m.extra.length} {m.extra.length ? 'arquivos' : 'arquivo'} no {portName(props.port)}
-                            {m.off ? ' · desligado' : ''}
+                            {tn(1 + m.extra.length, '1 arquivo no {port}', '{n} arquivos no {port}', {
+                                port: portName(props.port)
+                            })}
+                            {m.off ? ` · ${t('desligado')}` : ''}
                         </span>
                         <Toggle
-                            label={`Ligar ${m.name}`}
+                            label={t('Ligar {name}', { name: m.name })}
                             checked={!m.off}
                             disabled={locked()}
                             onChange={(on) => act(m.id, 'mod_toggle', on)}
                         />
                         <Button kind="danger" disabled={locked()} onClick={() => setRemoving(m)}>
-                            {working() === m.id ? 'Aguarde…' : 'Remover'}
+                            {working() === m.id ? t('Aguarde…') : t('Remover')}
                         </Button>
                     </article>
                 )}
@@ -190,12 +197,12 @@ export function LocalMods(props: { view: ModsView; port: string; onDone: () => v
             <Show when={removing()}>
                 {(mod) => (
                     <Modal
-                        title={`Remover ${mod().name}?`}
+                        title={t('Remover {name}?', { name: mod().name })}
                         onClose={() => setRemoving(null)}
                         actions={
                             <>
                                 <Button kind="outline" onClick={() => setRemoving(null)}>
-                                    Cancelar
+                                    {t('Cancelar')}
                                 </Button>
                                 <Button
                                     kind="danger"
@@ -206,14 +213,16 @@ export function LocalMods(props: { view: ModsView; port: string; onDone: () => v
                                         act(id, 'mod_remove');
                                     }}
                                 >
-                                    Remover
+                                    {t('Remover')}
                                 </Button>
                             </>
                         }
                     >
                         <p>
-                            Os arquivos deste mod saem da pasta de mods do {portName(props.port)}. O que ele substituiu
-                            volta. O arquivo que você escolheu continua onde está.
+                            {t(
+                                'Os arquivos deste mod saem da pasta de mods do {name}. O que ele substituiu volta. O arquivo que você escolheu continua onde está.',
+                                { name: portName(props.port) }
+                            )}
                         </p>
                     </Modal>
                 )}

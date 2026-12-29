@@ -1,3 +1,4 @@
+use crate::i18n;
 use serde::Serialize;
 
 use crate::portwatch::Vendor;
@@ -165,7 +166,7 @@ pub enum Status {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {
-    pub label: &'static str,
+    pub label: String,
     pub value: String,
     pub status: Status,
     pub help: String,
@@ -184,48 +185,47 @@ pub fn driver_text(v: [u16; 4], vendor: Option<Vendor>) -> String {
 const TDR_KEY: &str = "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers";
 
 pub fn checks(f: &PcFacts) -> Vec<Check> {
-    let check = |label, value: String, status, help: &str| Check { label, value, status, help: help.into() };
+    let check = |label, value: String, status, help: &str| Check { label: i18n::text(label), value, status, help: i18n::text(help) };
     let mut out = vec![];
     out.push(match f.build {
-        Some(b) if b < 18363 => check("Windows", f.windows.clone().unwrap_or_default(), Status::Bad, "O D3D12 Agility SDK que os ports usam pede o Windows 10 1909 ou mais novo. Atualize o Windows pelo Windows Update."),
-        Some(b) if b < 22000 => check("Windows", f.windows.clone().unwrap_or_default(), Status::Warn, "No Windows 10 o port precisa do D3D12Core.dll (Agility SDK) na pasta dele. Use Instalar runtimes na página do port."),
-        Some(_) => check("Windows", f.windows.clone().unwrap_or_default(), Status::Ok, "Windows 11: o D3D12 do sistema já atende os ports."),
-        None => check("Windows", "Não identificado".into(), Status::Info, ""),
+        Some(b) if b < 18363 => check("Windows", f.windows.clone().unwrap_or_default(), Status::Bad, /* t */ "O D3D12 Agility SDK que os ports usam pede o Windows 10 1909 ou mais novo. Atualize o Windows pelo Windows Update."),
+        Some(b) if b < 22000 => check("Windows", f.windows.clone().unwrap_or_default(), Status::Warn, /* t */ "No Windows 10 o port precisa do D3D12Core.dll (Agility SDK) na pasta dele. Use Instalar runtimes na página do port."),
+        Some(_) => check("Windows", f.windows.clone().unwrap_or_default(), Status::Ok, /* t */ "Windows 11: o D3D12 do sistema já atende os ports."),
+        None => check("Windows", tr!("Não identificado"), Status::Info, ""),
     });
     out.push(match f.feature_level {
-        Some((12, minor)) => check("D3D12", format!("nível 12_{minor}"), Status::Ok, "A placa atende o nível 12_0 que os ports pedem."),
-        Some((major, minor)) => check("D3D12", format!("nível {major}_{minor}"), Status::Bad, "Os ports pedem D3D12 nível 12_0. Esta placa ou o driver dela não chega lá: atualize o driver; se não resolver, a placa é antiga demais."),
-        None => check("D3D12", "indisponível".into(), Status::Bad, "O Windows não conseguiu abrir o D3D12 nesta placa. Instale o driver do fabricante (NVIDIA, AMD ou Intel), não o genérico da Microsoft."),
+        Some((12, minor)) => check("D3D12", tr!("nível 12_{minor}", minor = minor), Status::Ok, /* t */ "A placa atende o nível 12_0 que os ports pedem."),
+        Some((major, minor)) => check("D3D12", tr!("nível {major}_{minor}", major = major, minor = minor), Status::Bad, /* t */ "Os ports pedem D3D12 nível 12_0. Esta placa ou o driver dela não chega lá: atualize o driver; se não resolver, a placa é antiga demais."),
+        None => check("D3D12", tr!("indisponível"), Status::Bad, /* t */ "O Windows não conseguiu abrir o D3D12 nesta placa. Instale o driver do fabricante (NVIDIA, AMD ou Intel), não o genérico da Microsoft."),
     });
     out.push(match f.rebar {
-        Some(true) => check("Resizable BAR", "ligado".into(), Status::Ok, "A placa enxerga a memória de vídeo inteira; ajuda no carregamento."),
-        Some(false) => check("Resizable BAR", "não confirmado".into(), Status::Warn, "O driver não informa o heap de upload que só existe com Resizable BAR ligado. Se a placa e a placa-mãe têm suporte, ligue Resizable BAR (Smart Access Memory na AMD) no BIOS."),
-        None => check("Resizable BAR", "não deu para conferir".into(), Status::Info, "Este Windows ou este driver não informa. A conferência pede Windows 11 24H2 e driver recente."),
+        Some(true) => check("Resizable BAR", tr!("ligado"), Status::Ok, /* t */ "A placa enxerga a memória de vídeo inteira; ajuda no carregamento."),
+        Some(false) => check("Resizable BAR", tr!("não confirmado"), Status::Warn, /* t */ "O driver não informa o heap de upload que só existe com Resizable BAR ligado. Se a placa e a placa-mãe têm suporte, ligue Resizable BAR (Smart Access Memory na AMD) no BIOS."),
+        None => check("Resizable BAR", tr!("não deu para conferir"), Status::Info, /* t */ "Este Windows ou este driver não informa. A conferência pede Windows 11 24H2 e driver recente."),
     });
     let delay = f.tdr_delay.unwrap_or(2);
     out.push(match f.tdr_level {
-        Some(0) => check("TDR", "desligado (TdrLevel = 0)".into(), Status::Warn, "Com a detecção de travamento desligada, um travamento da placa congela o PC inteiro em vez de reiniciar só o driver. Para voltar ao padrão, apague o valor TdrLevel em HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers."),
+        Some(0) => check("TDR", "desligado (TdrLevel = 0)".into(), Status::Warn, /* t */ "Com a detecção de travamento desligada, um travamento da placa congela o PC inteiro em vez de reiniciar só o driver. Para voltar ao padrão, apague o valor TdrLevel em HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers."),
         _ => check(
             "TDR",
-            format!("{delay} s{}", if f.tdr_delay.is_none() { " (padrão do Windows)" } else { "" }),
+            format!("{delay} s{}", if f.tdr_delay.is_none() { tr!(" (padrão do Windows)") } else { String::new() }),
             Status::Info,
-            &format!("Tempo que o Windows espera a placa antes de reiniciar o driver. Se o jogo fecha com \"placa reiniciada\" (DXGI_ERROR_DEVICE_REMOVED) em cenas pesadas, você pode aumentar TdrDelay (DWORD, em segundos) em {TDR_KEY}. O launcher não mexe no registro."),
+            &tr!("Tempo que o Windows espera a placa antes de reiniciar o driver. Se o jogo fecha com \"placa reiniciada\" (DXGI_ERROR_DEVICE_REMOVED) em cenas pesadas, você pode aumentar TdrDelay (DWORD, em segundos) em {key}. O launcher não mexe no registro.", key = TDR_KEY),
         ),
     });
     out.push(match (f.driver, &f.gpu) {
-        (Some(v), Some(gpu)) => check("Driver de vídeo", format!("{gpu} · {}", driver_text(v, f.vendor)), Status::Info, "Driver antigo é a causa mais comum de falha ao abrir. Atualize pelo app ou site do fabricante da placa."),
-        _ => check("Driver de vídeo", "não identificado".into(), Status::Info, "Instale o driver do fabricante da placa."),
+        (Some(v), Some(gpu)) => check(/* t */ "Driver de vídeo", format!("{gpu} · {}", driver_text(v, f.vendor)), Status::Info, /* t */ "Driver antigo é a causa mais comum de falha ao abrir. Atualize pelo app ou site do fabricante da placa."),
+        _ => check(/* t */ "Driver de vídeo", tr!("não identificado"), Status::Info, /* t */ "Instale o driver do fabricante da placa."),
     });
     out.push(check(
-        "Agendamento de GPU por hardware",
-        match f.hags {
-            Some(2) => "ligado",
-            Some(1) => "desligado",
-            _ => "padrão do driver",
-        }
-        .into(),
+        /* t */ "Agendamento de GPU por hardware",
+        i18n::text(match f.hags {
+            Some(2) => /* t */ "ligado",
+            Some(1) => /* t */ "desligado",
+            _ => /* t */ "padrão do driver",
+        }),
         Status::Info,
-        "Só informação. Para mudar: Configurações do Windows > Sistema > Tela > Gráficos; depois reinicie o PC.",
+        /* t */ "Só informação. Para mudar: Configurações do Windows > Sistema > Tela > Gráficos; depois reinicie o PC.",
     ));
     if let Some(m) = f.memory {
         out.extend(memory_checks(m, f.need.as_ref()));
@@ -235,55 +235,55 @@ pub fn checks(f: &PcFacts) -> Vec<Check> {
 }
 
 fn gb(bytes: u64) -> String {
-    format!("{:.1} GB", bytes as f64 / GB).replace('.', ",")
+    i18n::decimal(format!("{:.1} GB", bytes as f64 / GB))
 }
 
-const PAGEFILE: &str = "Em Configurações avançadas do sistema > Desempenho > Avançado > Memória virtual, deixe o Windows gerenciar o arquivo de paginação e reinicie.";
+const PAGEFILE: &str = /* t */ "Em Configurações avançadas do sistema > Desempenho > Avançado > Memória virtual, deixe o Windows gerenciar o arquivo de paginação e reinicie.";
 
 fn memory_checks(m: Memory, need: Option<&(f64, String)>) -> [Check; 2] {
-    let check = |label, value: String, status, help: String| Check { label, value, status, help };
+    let check = |label, value: String, status, help: String| Check { label: i18n::text(label), value, status, help };
     let pagefile = m.commit.saturating_sub(m.ram);
-    let value = format!("{} ({} de RAM + {} de paginação)", gb(m.commit), gb(m.ram), gb(pagefile));
+    let value = tr!("{total} ({ram} de RAM + {pagefile} de paginação)", total = gb(m.commit), ram = gb(m.ram), pagefile = gb(pagefile));
     // Windows shows 16 GB as 15.9: the whole number the person knows is the one compared.
     let short = need.filter(|(need, _)| (m.commit as f64 / GB).round() < *need);
     let total = if pagefile < 1 << 30 {
-        check("Memória total", value, Status::Warn, format!("O arquivo de paginação está desligado ou quase: quando a RAM acaba, o jogo fecha. {PAGEFILE}"))
+        check(/* t */ "Memória total", value, Status::Warn, tr!("O arquivo de paginação está desligado ou quase: quando a RAM acaba, o jogo fecha. {pagefile}", pagefile = i18n::text(PAGEFILE)))
     } else if let Some((need, port)) = short {
-        check("Memória total", value, Status::Warn, format!("Pouca para o {port}, que pede {need} GB de RAM. {PAGEFILE} Se o Windows já gerencia, ele cresce até onde o disco do sistema deixar: libere espaço nele."))
+        check(/* t */ "Memória total", value, Status::Warn, tr!("Pouca para o {port}, que pede {need} GB de RAM. {pagefile} Se o Windows já gerencia, ele cresce até onde o disco do sistema deixar: libere espaço nele.", port = port, need = need, pagefile = i18n::text(PAGEFILE)))
     } else {
-        let help = need.map_or_else(|| "Sem o número do PortWatch agora, não há com o que comparar.".into(), |(need, port)| format!("Cobre os {need} GB de RAM que o {port} pede."));
-        check("Memória total", value, Status::Ok, help)
+        let help = need.map_or_else(|| tr!("Sem o número do PortWatch agora, não há com o que comparar."), |(need, port)| tr!("Cobre os {need} GB de RAM que o {port} pede.", need = need, port = port));
+        check(/* t */ "Memória total", value, Status::Ok, help)
     };
     let free = check(
-        "Memória livre agora",
-        format!("{} de RAM; {} contando a paginação", gb(m.ram_free), gb(m.commit_free)),
+        /* t */ "Memória livre agora",
+        tr!("{ram} de RAM; {total} contando a paginação", ram = gb(m.ram_free), total = gb(m.commit_free)),
         Status::Info,
-        "Antes de jogar, feche navegador e outros programas pesados.".into(),
+        tr!("Antes de jogar, feche navegador e outros programas pesados."),
     );
     [total, free]
 }
 
 fn disk_checks(f: &PcFacts) -> Vec<Check> {
     let mut out = vec![];
-    let check = |label, value: String, status, help: String| Check { label, value, status, help };
+    let check = |label, value: String, status, help: String| Check { label: i18n::text(label), value, status, help };
     if let Some(d) = &f.game_disk {
         out.push(match d.hdd {
-            Some(true) => check("Disco do jogo", format!("{}: é um HD", d.letter), Status::Warn, "Em HD o jogo carrega devagar e engasga. Mova a pasta do jogo para um SSD e escolha a nova pasta em Configurações.".into()),
-            Some(false) => check("Disco do jogo", format!("{}: é um SSD", d.letter), Status::Ok, String::new()),
-            None => check("Disco do jogo", format!("{}: o Windows não informa o tipo", d.letter), Status::Info, String::new()),
+            Some(true) => check(/* t */ "Disco do jogo", tr!("{disk}: é um HD", disk = d.letter), Status::Warn, tr!("Em HD o jogo carrega devagar e engasga. Mova a pasta do jogo para um SSD e escolha a nova pasta em Configurações.")),
+            Some(false) => check(/* t */ "Disco do jogo", tr!("{disk}: é um SSD", disk = d.letter), Status::Ok, String::new()),
+            None => check(/* t */ "Disco do jogo", tr!("{disk}: o Windows não informa o tipo", disk = d.letter), Status::Info, String::new()),
         });
         if let Some(free) = d.free {
             // An update holds the downloaded package and the new files beside the version kept: twice the package at least.
             let short = f.package.filter(|p| free < p.saturating_mul(2));
             out.push(match short {
-                Some(p) => check("Espaço no disco do jogo", format!("{} livres em {}:", gb(free), d.letter), Status::Warn, format!("Atualizar o maior port instalado precisa de pelo menos {}. Libere espaço em Configurações do Windows > Sistema > Armazenamento.", gb(p.saturating_mul(2)))),
-                None => check("Espaço no disco do jogo", format!("{} livres em {}:", gb(free), d.letter), Status::Info, "Para liberar: Configurações do Windows > Sistema > Armazenamento.".into()),
+                Some(p) => check(/* t */ "Espaço no disco do jogo", tr!("{free} livres em {disk}:", free = gb(free), disk = d.letter), Status::Warn, tr!("Atualizar o maior port instalado precisa de pelo menos {size}. Libere espaço em Configurações do Windows > Sistema > Armazenamento.", size = gb(p.saturating_mul(2)))),
+                None => check(/* t */ "Espaço no disco do jogo", tr!("{free} livres em {disk}:", free = gb(free), disk = d.letter), Status::Info, tr!("Para liberar: Configurações do Windows > Sistema > Armazenamento.")),
             });
         }
     }
     if let Some(Disk { letter, free: Some(free), .. }) = &f.system_disk {
         if f.game_disk.as_ref().is_none_or(|g| g.letter != *letter) {
-            out.push(check("Espaço no disco do sistema", format!("{} livres em {letter}:", gb(*free)), Status::Info, "É onde o arquivo de paginação cresce. Para liberar: Configurações do Windows > Sistema > Armazenamento.".into()));
+            out.push(check(/* t */ "Espaço no disco do sistema", tr!("{free} livres em {disk}:", free = gb(*free), disk = letter), Status::Info, tr!("É onde o arquivo de paginação cresce. Para liberar: Configurações do Windows > Sistema > Armazenamento.")));
         }
     }
     out

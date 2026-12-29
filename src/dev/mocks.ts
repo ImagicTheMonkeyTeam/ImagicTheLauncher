@@ -12,12 +12,14 @@ import type {
     PortView,
     Resolution,
     Row,
+    SaveBackup,
     Section,
     Server,
     Session,
     StatsView,
     VendorStat
 } from '@/launcher/types';
+import type { Lang } from '@/lib/i18n';
 import manifest from '../../data/manifest.json';
 import news from '../../data/news.json';
 import changelogMd from '../../NOVIDADES.md?raw';
@@ -36,6 +38,9 @@ const failing = (new URLSearchParams(location.search).get('falha') ?? '').split(
 const wait = <T>(value: T, ms = 250) => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
 
 let discordOn: boolean | null = null;
+// ?idioma=en
+let LANGUAGE = new URLSearchParams(location.search).get('idioma') as Lang | null;
+let gamepadOn: boolean | null = null;
 let autoUpdateOn: boolean | null = null;
 let followingIds: string[] = ['clancy-larp'];
 let followAnnounced = false;
@@ -106,8 +111,10 @@ const SESSIONS: Session[] = [
         code: 0,
         stopped: false,
         crashed: false,
-        fps: { avg: 41.3, low1: null, samples: 412 },
-        noMods: false
+        fps: { avg: 41.3, low1: 27.4, low5: 31.9, worstMs: 118, samples: 412 },
+        noMods: false,
+        vramMb: 9830,
+        ramMb: 14540
     },
     {
         port: 'vodka',
@@ -117,7 +124,7 @@ const SESSIONS: Session[] = [
         code: -1073741819,
         stopped: false,
         crashed: true,
-        fps: { avg: 38.9, low1: null, samples: 180 },
+        fps: { avg: 37.2, low1: null, samples: 180 },
         noMods: true
     },
     {
@@ -273,6 +280,7 @@ function rows(): Row[] {
                     (b.gta?.vramGb ?? 0) > 12.6
                         ? `Pede ${b.gta?.vramGb} GB de memória de vídeo; o seu PC tem 12 GB.`
                         : null,
+                down: id === 'victory-bogdy',
                 installable: ports.has(id),
                 installed: INSTALLED[id] ?? null
             };
@@ -464,12 +472,39 @@ let sixmInstalled: string | null = scenario === 'vazio' ? null : scenario === 's
 let logStep = 0;
 let backupKeep = 10;
 const NOW = Math.floor(Date.parse('2026-12-19T21:40:00Z') / 1000);
-const BACKUPS = [
-    { name: `${NOW - 600}-jogar.zip`, created: NOW - 600, reason: 'jogar', size: 4_812_000 },
-    { name: `${NOW - 86_400}-atualizar.zip`, created: NOW - 86_400, reason: 'atualizar', size: 4_790_000 },
-    { name: `${NOW - 90_000}-manual.zip`, created: NOW - 90_000, reason: 'manual', size: 4_760_000 },
-    { name: `${NOW - 260_000}-importado.zip`, created: NOW - 260_000, reason: 'importado', size: 3_120_000 }
+const BACKUPS: SaveBackup[] = [
+    { name: `${NOW - 600}-jogar.zip`, created: NOW - 600, reason: 'jogar', size: 4_812_000, label: null },
+    { name: `${NOW - 86_400}-atualizar.zip`, created: NOW - 86_400, reason: 'atualizar', size: 4_790_000, label: null },
+    { name: `${NOW - 90_000}-manual.zip`, created: NOW - 90_000, reason: 'manual', size: 4_760_000, label: null },
+    {
+        name: `${NOW - 260_000}-importado.zip`,
+        created: NOW - 260_000,
+        reason: 'importado',
+        size: 3_120_000,
+        label: null
+    }
 ];
+if (scenario === 'muitos') {
+    for (let i = 1; i <= 8; i++)
+        BACKUPS.push({
+            name: `${NOW - 300_000 * i}-jogar.zip`,
+            created: NOW - 300_000 * i,
+            reason: 'jogar',
+            size: 4_000_000 + i * 1000,
+            label: i === 2 ? 'Antes da missão do banco' : null
+        });
+}
+type MockProfile = { name: string; mods: Record<string, boolean> };
+let profiles: MockProfile[] =
+    scenario === 'perfis'
+        ? [
+              { name: 'Corrida', mods: { 'gta-vi-achievements': true, 'worldsmith-trainer-vi': false } },
+              { name: 'Fotos', mods: { vicenativeels: true, 'worldsmith-trainer-vi': true } }
+          ]
+        : [];
+let activeProfile: string | null = scenario === 'perfis' ? 'Corrida' : null;
+const foreignOff = new Set<string>(['Antigo.dll']);
+const installedMods = () => [...modsInstalled].filter((k) => k.startsWith('vodka/')).map((k) => k.slice(6));
 const PORT_LOG = `[vodka] v0.7.7 (skuza-oss/vodka)
 [vodka] jogo: E:\\Jogos\\MeuJogo.v1.0.2.1\\game_scarlett_master.exe (1.0.2.1)
 [vodka] placa: NVIDIA GeForce RTX 4070 (12 GB), driver 591.44
@@ -533,6 +568,8 @@ const boot = (): Boot => ({
         lastSeenVersion: '0.1.0',
         readNews: [],
         discord: discordOn,
+        language: LANGUAGE,
+        gamepad: gamepadOn,
         backupKeep,
         wizardDone: scenario !== 'assistente',
         options: { vodka: { console: 'series-s' } },
@@ -558,6 +595,7 @@ const boot = (): Boot => ({
     whatsNew: scenario === 'novidades' ? changelog() : [],
     playing: mockPlaying,
     discordReady: true,
+    language: LANGUAGE ?? 'pt',
     game: scenario === 'vazio' ? null : { dir: GAME, title: 'Meu jogo', version: '1.0.2.1' }
 });
 
@@ -695,6 +733,36 @@ function modReleases(): Record<string, ModRelease[]> {
     return out;
 }
 
+const keyRow = (id: string, label: string, keys: string[], group = 'a pé') => ({
+    id,
+    label,
+    group,
+    keys,
+    default: keys
+});
+const keysView = {
+    shared: [] as string[],
+    path: `${GAME}\\Ports\\vodka\\controls.ini`,
+    exists: scenario !== 'teclas-novo',
+    problem: scenario === 'teclas-ruim' ? 'Não entendemos este arquivo, então não vamos mexer nele.' : null,
+    note: '',
+    mouse: [1, 2, 4, 5, 6],
+    rows: ['teclas-novo', 'teclas-ruim'].includes(scenario)
+        ? []
+        : [
+              keyRow('move_up', 'Andar para frente', ['W']),
+              keyRow('sprint', 'Correr', ['Shift', 'Enter']),
+              keyRow('jump', 'Pular', ['Space']),
+              keyRow('cover', 'Proteger-se', ['Q', 'Mouse5']),
+              keyRow('interact', 'Interagir', ['E']),
+              keyRow('map', 'Mapa', []),
+              keyRow('handbrake', 'Freio de mão', ['Space'], 'veículo')
+          ],
+    sensitivity: { name: 'sensitivity', default: 1, min: 0.05, max: 10 },
+    sensitivityValue: 1,
+    invert: false
+};
+
 export async function mock(command: string, args: Record<string, unknown> = {}): Promise<unknown> {
     if (failing.includes(command)) return wait(null, 300).then(() => Promise.reject(`Falha simulada em ${command}.`));
     switch (command) {
@@ -797,6 +865,29 @@ export async function mock(command: string, args: Record<string, unknown> = {}):
             return wait(scenario === 'vazio' ? [] : COPIES, 600);
         case 'game_choose':
             return { dir: String(args.path), message: null };
+        case 'saves_progress':
+            return args.id === 'semsave'
+                ? null
+                : wait({ name: 'Missão de exemplo', percent: 37.5, saved: Math.floor(Date.now() / 1000) - 7200 });
+        case 'keys_view':
+            return args.id === 'vodka' ? wait(structuredClone(keysView)) : null;
+        case 'keys_change': {
+            const change = args.change as { type: string; action?: string; vk?: number; value?: number & boolean };
+            const row = keysView.rows.find((r) => r.id === change.action);
+            if (row) {
+                const vk = change.vk ?? 0;
+                const names: Record<number, string> = { 1: 'Mouse1', 2: 'Mouse2', 32: 'Space', 16: 'Shift' };
+                row.keys =
+                    change.type === 'bind'
+                        ? [names[vk] ?? String.fromCharCode(vk)]
+                        : change.type === 'clear'
+                          ? []
+                          : row.default;
+            }
+            if (change.type === 'sensitivity') keysView.sensitivityValue = Number(change.value);
+            if (change.type === 'invert') keysView.invert = Boolean(change.value);
+            return wait(structuredClone(keysView));
+        }
         case 'playing':
             return scenario === 'queda' ? null : mockPlaying;
         case 'port_launch':
@@ -821,12 +912,43 @@ export async function mock(command: string, args: Record<string, unknown> = {}):
                 versions: mine.length
                     ? [
                           { tag: 'v0.7.7', sessions: 2, seconds: 4580, crashes: 1, fpsAvg: 40.1 },
-                          { tag: 'v0.7.6', sessions: 1, seconds: 5400, crashes: 0, fpsAvg: null }
+                          { tag: 'v0.7.5', sessions: 1, seconds: 5400, crashes: 0, fpsAvg: 37.4 }
                       ]
                     : [],
                 recent: mine
             };
         }
+        case 'shaders_view': {
+            const id = String(args.id);
+            return wait({
+                canPrepare: id === 'vodka' || id === 'clancy-larp',
+                duration: 'cerca de 3 minutos numa RX 7800 XT; em alguns casos, bem mais.',
+                fromSessions: true,
+                last: id === 'vodka' ? { at: 1766171000, stale: true } : null,
+                cache:
+                    id === 'vodka'
+                        ? {
+                              path: 'X:\\Users\\Joao\\AppData\\Local\\larp\\cache',
+                              size: 4831838208,
+                              shared: ['Legend', 'VICE-CORE']
+                          }
+                        : null
+            });
+        }
+        case 'shaders_prepare': {
+            const id = String(args.id);
+            const tick = (done: number) =>
+                window.dispatchEvent(
+                    new CustomEvent('mock:shader-progress', {
+                        detail: { id, progress: { done, total: 94000, step: 'pipelines', secondsLeft: 100 } }
+                    })
+                );
+            setTimeout(() => tick(31200), 500);
+            return wait({ kind: 'done' }, 60_000);
+        }
+        case 'shaders_stop':
+        case 'shaders_clear':
+            return wait(null);
         case 'port_command':
         case 'set_option': {
             const id = String(args.id);
@@ -994,7 +1116,75 @@ export async function mock(command: string, args: Record<string, unknown> = {}):
                     fromPc: true,
                     files: 2
                 });
-            return wait({ dir: `${GAME}\\vodka\\mods`, files: mods.length + 1, parked: false, mods });
+            const others =
+                scenario === 'vazio'
+                    ? []
+                    : ['Antigo.dll', 'TrainerSolto.asi'].map((name, i) => ({
+                          name,
+                          size: 1_200_000 * (i + 1),
+                          off: foreignOff.has(name)
+                      }));
+            const list = profiles.map((p) => ({
+                name: p.name,
+                on: Object.entries(p.mods).filter(([id, on]) => on && installedMods().includes(id)).length,
+                missing: Object.keys(p.mods)
+                    .filter((id) => !installedMods().includes(id))
+                    .map((id) => MOD_NAMES[id] ?? id),
+                fresh: installedMods()
+                    .filter((id) => !(id in p.mods))
+                    .map((id) => MOD_NAMES[id] ?? id)
+            }));
+            const current = profiles.find((p) => p.name === activeProfile);
+            const altered =
+                !!current && installedMods().some((id) => !modsOff.has(`vodka/${id}`) !== !!current.mods[id]);
+            return wait({
+                dir: `${GAME}\\vodka\\mods`,
+                files: mods.length + others.length + 1,
+                parked: false,
+                mods,
+                others,
+                profiles: list,
+                active: activeProfile,
+                altered
+            });
+        }
+        case 'port_file_toggle':
+            if (args.on) foreignOff.delete(String(args.name));
+            else foreignOff.add(String(args.name));
+            return null;
+        case 'profile_save': {
+            const name = String(args.name).trim();
+            const saved = {
+                name,
+                mods: Object.fromEntries(installedMods().map((id) => [id, !modsOff.has(`vodka/${id}`)]))
+            };
+            if (args.replace) profiles = profiles.map((p) => (p.name === name ? saved : p));
+            else if (profiles.some((p) => p.name === name)) throw `Já existe um perfil chamado ${name}.`;
+            else profiles.push(saved);
+            activeProfile = name;
+            return null;
+        }
+        case 'profile_apply': {
+            const p = profiles.find((x) => x.name === args.name);
+            for (const id of installedMods()) {
+                if (p?.mods[id]) modsOff.delete(`vodka/${id}`);
+                else modsOff.add(`vodka/${id}`);
+            }
+            activeProfile = String(args.name);
+            return null;
+        }
+        case 'profile_rename':
+            profiles = profiles.map((p) => (p.name === args.name ? { ...p, name: String(args.to).trim() } : p));
+            if (activeProfile === args.name) activeProfile = String(args.to).trim();
+            return null;
+        case 'profile_delete':
+            profiles = profiles.filter((p) => p.name !== args.name);
+            if (activeProfile === args.name) activeProfile = null;
+            return null;
+        case 'saves_label': {
+            const b = BACKUPS.find((x) => x.name === args.name);
+            if (b) b.label = String(args.label) || null;
+            return null;
         }
         case 'mod_toggle': {
             const key = `${args.port}/${args.id}`;
@@ -1111,6 +1301,9 @@ export async function mock(command: string, args: Record<string, unknown> = {}):
             return backupKeep;
         case 'logs_pack':
             return wait('%APPDATA%\\ImagicTheLauncher\\suporte\\imagic-logs-1766160000.zip', 500);
+        case 'set_language':
+            LANGUAGE = (args.language as Lang | null) ?? null;
+            return LANGUAGE ?? 'pt';
         case 'set_discord':
             discordOn = !!args.on;
             return null;
@@ -1259,7 +1452,27 @@ export async function mock(command: string, args: Record<string, unknown> = {}):
             cancelDownload?.();
             return wait(null, 50);
         case 'update_check':
-            return wait(scenario === 'atualizar' ? '9.9.9' : null);
+            return wait(scenario === 'atualizar' || scenario === 'portatil-novo' ? '9.9.9' : null);
+        case 'storage_info':
+            return wait(
+                {
+                    portable: scenario.startsWith('portatil'),
+                    dir: scenario.startsWith('portatil')
+                        ? 'E:\\ImagicTheLauncher\\dados'
+                        : 'X:\\Users\\Joao\\AppData\\Roaming\\ImagicTheLauncher',
+                    warning:
+                        scenario === 'sem-gravar'
+                            ? 'Sem permissão para gravar em E:\\ImagicTheLauncher. O launcher abriu no modo normal e nada foi apagado. Mova a pasta dele para um local onde você possa gravar.'
+                            : null,
+                    releases: 'https://github.com/ImagicTheMonkeyTeam/ImagicTheLauncher/releases/latest'
+                },
+                50
+            );
+        case 'data_open':
+            return wait(null, 50);
+        case 'set_gamepad':
+            gamepadOn = args.on as boolean;
+            return wait(null, 50);
         case 'update_install':
             for (const [i, done] of [0, 4_000_000, 9_000_000, 14_000_000].entries())
                 setTimeout(

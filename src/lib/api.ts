@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import type { Resource } from 'solid-js';
+import { t } from '@/lib/i18n';
 
 export const inTauri = '__TAURI_INTERNALS__' in window;
 
@@ -30,7 +31,7 @@ export function open(url: string) {
 export async function pickFolder(): Promise<string | null> {
     if (!inTauri) return null;
     const { open: dialog } = await import('@tauri-apps/plugin-dialog');
-    const picked = await dialog({ directory: true, title: 'Pasta do jogo' });
+    const picked = await dialog({ directory: true, title: t('Pasta do jogo') });
     return typeof picked === 'string' ? picked : null;
 }
 

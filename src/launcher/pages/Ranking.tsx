@@ -12,11 +12,22 @@ import reload from '@/icons/refresh-cw.svg?raw';
 import search from '@/icons/search-01.svg?raw';
 import ranking from '@/icons/trophy.svg?raw';
 import { estimateTitle } from '@/launcher/pages/HowItRuns';
-import { boot, catalog, following, installsHere, labOn, portName, refetchCatalog, setPage } from '@/launcher/store';
+import {
+    boot,
+    catalog,
+    following,
+    installsHere,
+    labOn,
+    portName,
+    refetchCatalog,
+    setPage,
+    shownTag
+} from '@/launcher/store';
 import type { Estimate, EstimatesView, Row } from '@/launcher/types';
 import { call, open, reason, settled } from '@/lib/api';
 import { day, decimal, percent } from '@/lib/format';
 import { keepScroll } from '@/lib/hooks';
+import { locale, t, tn } from '@/lib/i18n';
 
 const SITE = 'https://portwatch-vi.xyz/';
 // Below 1280 px VRAM/RAM and Testers step out, so the port name keeps room.
@@ -27,16 +38,16 @@ const WIDE = 'max-xl:hidden';
 const [filter, setFilter] = createSignal<'all' | 'mine' | 'following'>('all');
 
 const FEATURES: Record<string, string> = {
-    lighting: 'Luz',
-    shadows: 'Sombras',
-    textures: 'Texturas',
-    characters: 'Personagens',
-    vegetation: 'Vegetação',
-    water: 'Água',
-    sky: 'Céu',
-    reflections: 'Reflexos',
+    lighting: /* t */ 'Luz',
+    shadows: /* t */ 'Sombras',
+    textures: /* t */ 'Texturas',
+    characters: /* t */ 'Personagens',
+    vegetation: /* t */ 'Vegetação',
+    water: /* t */ 'Água',
+    sky: /* t */ 'Céu',
+    reflections: /* t */ 'Reflexos',
     raytracing: 'Ray tracing',
-    vehicles: 'Carros',
+    vehicles: /* t */ 'Carros',
     hud: 'HUD'
 };
 
@@ -46,31 +57,46 @@ export const worksText = (row: Row) => (row.score ? percent(row.works) : '—');
 
 export const features = (row: Row) =>
     Object.entries(row.features)
-        .map(([key, value]) => ({ label: FEATURES[key] ?? key, value }))
+        .map(([key, value]) => ({ label: t(FEATURES[key] ?? key), value }))
         .sort((a, b) => b.value - a.value);
 
 export const fpsRange = (row: Row) =>
-    row.fpsRange ? `${decimal(row.fpsRange[0], 0)} a ${decimal(row.fpsRange[1], 0)} FPS` : null;
+    row.fpsRange
+        ? t('{low} a {high} FPS', { low: decimal(row.fpsRange[0], 0), high: decimal(row.fpsRange[1], 0) })
+        : null;
 
 export const missingReports = (row: Row) => (row.fpsMine == null && row.need?.perf ? row.need.perf : null);
 
-export const HELD = 'A equipe do PortWatch congelou a nota deste port enquanto revisa os relatos.';
+const DOWN =
+    /* t */ 'O autor ou o GitHub tirou este port do ar: não dá mais para baixar. Quem já instalou continua jogando.';
+export const HELD = /* t */ 'A equipe do PortWatch congelou a nota deste port enquanto revisa os relatos.';
 export const BURST =
-    'Muitos relatos recentes vieram de contas com menos de 2 dias. O PortWatch trata isso como possível ataque de votos.';
+    /* t */ 'Muitos relatos recentes vieram de contas com menos de 2 dias. O PortWatch trata isso como possível ataque de votos.';
 
 const worksTitle = (row: Row) => {
     const list = features(row);
     return list.length
-        ? `O que funciona, pela nota dos testers: ${list.map((f) => `${f.label} ${percent(f.value)}`).join(' · ')}`
+        ? t('O que funciona, pela nota dos testers: {list}', {
+              list: list.map((f) => `${f.label} ${percent(f.value)}`).join(' · ')
+          })
         : undefined;
 };
 
 const fpsTitle = (row: Row) => {
     const missing = missingReports(row);
     if (missing)
-        return `O PortWatch só mede o FPS depois de mais ${missing} relatos${row.need?.cards ? ` e ${row.need.cards} placas diferentes` : ''}.`;
+        return row.need?.cards
+            ? t('O PortWatch só mede o FPS depois de mais {n} relatos e {cards} placas diferentes.', {
+                  n: missing,
+                  cards: row.need.cards
+              })
+            : tn(
+                  missing,
+                  'O PortWatch só mede o FPS depois de mais 1 relato.',
+                  'O PortWatch só mede o FPS depois de mais {n} relatos.'
+              );
     const range = fpsRange(row);
-    return range ? `Faixa relatada: ${range}` : undefined;
+    return range ? t('Faixa relatada: {range}', { range }) : undefined;
 };
 
 const openRow = (row: Row) => setPage({ name: 'port', id: row.id });
@@ -107,22 +133,30 @@ function Podium(props: { rows: Row[] }) {
                             </span>
                             <Show when={row.installed}>
                                 {(tag) => (
-                                    <Tag tone="ok" title="Versão instalada">
-                                        {tag()}
+                                    <Tag tone="ok" title={t('Versão instalada')}>
+                                        {shownTag(tag())}
                                     </Tag>
                                 )}
+                            </Show>
+                            <Show when={!row.installed && row.down}>
+                                <Tag tone="bad" title={t(DOWN)}>
+                                    {t('Fora do ar')}
+                                </Tag>
+                            </Show>
+                            <Show when={!row.installable}>
+                                <span class="text-xs text-soft">{t('só no PortWatch')}</span>
                             </Show>
                         </div>
                         <span class="truncate text-lg heading">{row.name}</span>
                         <div class="flex gap-5 text-sm text-soft">
                             <span>
-                                Nota <b class="text-ink tabular-nums">{scoreText(row)}</b>
+                                {t('Nota')} <b class="text-ink tabular-nums">{scoreText(row)}</b>
                             </span>
                             <span>
                                 FPS <b class="text-ink tabular-nums">{decimal(row.fpsMine)}</b>
                             </span>
                             <span>
-                                Funciona <b class="text-ink tabular-nums">{worksText(row)}</b>
+                                {t('Funciona')} <b class="text-ink tabular-nums">{worksText(row)}</b>
                             </span>
                         </div>
                     </button>
@@ -145,28 +179,33 @@ function RankRow(props: { row: Row; position: number; estimate?: Estimate }) {
                 <span class="min-w-[5rem] truncate font-semibold text-strong">{row().name}</span>
                 <span class="flex min-w-0 shrink-[4] items-center gap-2 overflow-hidden">
                     <Show when={row().installed}>
-                        <Tag tone="ok">{row().installed}</Tag>
+                        <Tag tone="ok">{shownTag(row().installed ?? '')}</Tag>
+                    </Show>
+                    <Show when={row().down}>
+                        <Tag tone="bad" title={t(DOWN)}>
+                            {t('Fora do ar')}
+                        </Tag>
                     </Show>
                     <Show when={row().retired}>
-                        <Tag tone="plain">Aposentado</Tag>
+                        <Tag tone="plain">{t('Aposentado')}</Tag>
                     </Show>
                     <Show when={row().held}>
-                        <Tag tone="plain" title={HELD}>
-                            Em revisão
+                        <Tag tone="plain" title={t(HELD)}>
+                            {t('Em revisão')}
                         </Tag>
                     </Show>
                     <Show when={row().burst}>
-                        <Tag tone="bad" title={BURST}>
-                            Nota sob suspeita
+                        <Tag tone="bad" title={t(BURST)}>
+                            {t('Nota sob suspeita')}
                         </Tag>
                     </Show>
                     <Show when={!row().installable}>
-                        <span class="truncate text-xs text-soft">só no PortWatch</span>
+                        <span class="truncate text-xs text-soft">{t('só no PortWatch')}</span>
                     </Show>
                     <Show when={filter() === 'mine' && row().fits && row().fitNote}>
                         {(note) => (
                             <Tag tone="plain" title={note()}>
-                                No limite
+                                {t('No limite')}
                             </Tag>
                         )}
                     </Show>
@@ -190,7 +229,9 @@ function RankRow(props: { row: Row; position: number; estimate?: Estimate }) {
                             </>
                         }
                     >
-                        {(n) => <span class="text-xs text-soft">faltam {n()} relatos</span>}
+                        {(n) => (
+                            <span class="text-xs text-soft">{tn(n(), 'falta 1 relato', 'faltam {n} relatos')}</span>
+                        )}
                     </Show>
                 </Show>
             </span>
@@ -199,7 +240,7 @@ function RankRow(props: { row: Row; position: number; estimate?: Estimate }) {
             </span>
             <span class="tabular-nums">{decimal(row().crashesPerHour, 2)}</span>
             <span class={`tabular-nums ${WIDE}`}>{memory(row())}</span>
-            <span class={`text-soft tabular-nums ${WIDE}`}>{row().testers.toLocaleString('pt-BR')}</span>
+            <span class={`text-soft tabular-nums ${WIDE}`}>{row().testers.toLocaleString(locale())}</span>
         </button>
     );
 }
@@ -210,7 +251,7 @@ function Installed() {
     return (
         <Show when={ids().length}>
             <div class="flex flex-wrap justify-center gap-2">
-                <span class="w-full text-center text-sm text-soft">Instalados neste PC:</span>
+                <span class="w-full text-center text-sm text-soft">{t('Instalados neste PC:')}</span>
                 <For each={ids()}>
                     {(id) => (
                         <Button kind="outline" onClick={() => setPage({ name: 'port', id })}>
@@ -244,15 +285,15 @@ export function Ranking() {
         <section class="flex min-h-0 flex-1 animate-appear flex-col gap-5">
             <PageHeader
                 icon={ranking}
-                title="Ranking"
-                subtitle="Ports para PC, pela nota do PortWatch"
+                title={t('Ranking')}
+                subtitle={t('Ports para PC, pela nota do PortWatch')}
                 actions={
                     <>
                         <Segmented
                             items={[
-                                { value: 'all', label: 'Todos' },
-                                { value: 'mine', label: 'Para o meu PC' },
-                                { value: 'following', label: 'Seguindo' }
+                                { value: 'all', label: t('Todos') },
+                                { value: 'mine', label: t('Para o meu PC') },
+                                { value: 'following', label: t('Seguindo') }
                             ]}
                             active={filter()}
                             onSelect={setFilter}
@@ -261,11 +302,11 @@ export function Ranking() {
                             kind="outline"
                             square
                             disabled={catalog.loading}
-                            title="Recarregar o ranking"
+                            title={t('Recarregar o ranking')}
                             onClick={() => refetchCatalog(true)}
                         >
                             <Glyph svg={reload} class={`size-4 ${catalog.loading ? 'animate-spin' : ''}`} />
-                            <span class="sr-only">Recarregar</span>
+                            <span class="sr-only">{t('Recarregar')}</span>
                         </Button>
                     </>
                 }
@@ -275,23 +316,27 @@ export function Ranking() {
                     <div class="flex flex-1 flex-col items-center justify-center">
                         <Placeholder
                             icon={alert}
-                            title="Não foi possível carregar o ranking"
+                            title={t('Não foi possível carregar o ranking')}
                             text={reason(catalog.error)}
                         />
                         <Button kind="outline" onClick={() => refetchCatalog(true)}>
-                            Tentar de novo
+                            {t('Tentar de novo')}
                         </Button>
                         <Installed />
                     </div>
                 </Match>
                 <Match when={!settled(catalog)}>
-                    <Placeholder class="flex-1" icon={hourglass} title="Carregando o ranking…" />
+                    <Placeholder class="flex-1" icon={hourglass} title={t('Carregando o ranking…')} />
                 </Match>
                 <Match when={settled(catalog)}>
                     {(view) => (
                         <>
                             <Show when={view().stale}>
-                                <Note>Dados de {day(new Date(view().saved * 1000).toISOString())}, sem conexão.</Note>
+                                <Note>
+                                    {t('Dados de {date}, sem conexão.', {
+                                        date: day(new Date(view().saved * 1000).toISOString())
+                                    })}
+                                </Note>
                             </Show>
                             <Show when={filter() === 'all' && rows().length >= 3}>
                                 <Podium rows={rows().slice(0, 3)} />
@@ -299,23 +344,27 @@ export function Ranking() {
                             <Show when={filter() === 'mine' && labOn()}>
                                 <Note>
                                     {estimates.loading
-                                        ? 'Calculando a estimativa de FPS para o seu PC…'
+                                        ? t('Calculando a estimativa de FPS para o seu PC…')
                                         : estimates.error
-                                          ? `Estimativa indisponível. ${reason(estimates.error)}`
+                                          ? t('Estimativa indisponível. {error}', { error: reason(estimates.error) })
                                           : anyEstimate()
-                                            ? '≈ é a nossa estimativa de FPS para o seu PC, pelos relatos de PCs parecidos no PortWatch. Passe o mouse para ver quantos relatos.'
-                                            : 'Ainda não há relatos de PCs parecidos com o seu no PortWatch para estimar o FPS.'}
+                                            ? t(
+                                                  '≈ é a nossa estimativa de FPS para o seu PC, pelos relatos de PCs parecidos no PortWatch. Passe o mouse para ver quantos relatos.'
+                                              )
+                                            : t(
+                                                  'Ainda não há relatos de PCs parecidos com o seu no PortWatch para estimar o FPS.'
+                                              )}
                                 </Note>
                             </Show>
                             <div class={`grid shrink-0 gap-3 px-4 text-caption font-medium text-soft ${COLUMNS}`}>
                                 <span>#</span>
                                 <span>Port</span>
-                                <span>Nota</span>
+                                <span>{t('Nota')}</span>
                                 <span>FPS</span>
-                                <span>Funciona</span>
-                                <span>Quedas/h</span>
+                                <span>{t('Funciona')}</span>
+                                <span>{t('Quedas/h')}</span>
                                 <span class={WIDE}>VRAM/RAM</span>
-                                <span class={WIDE}>Testers</span>
+                                <span class={WIDE}>{t('Testers')}</span>
                             </div>
                             <Show
                                 when={rows().length}
@@ -325,17 +374,20 @@ export function Ranking() {
                                         icon={search}
                                         title={
                                             {
-                                                mine: 'Nenhum port para o seu PC',
-                                                following: 'Você ainda não segue nenhum port',
-                                                all: 'Nenhum port no ranking'
+                                                mine: t('Nenhum port para o seu PC'),
+                                                following: t('Você ainda não segue nenhum port'),
+                                                all: t('Nenhum port no ranking')
                                             }[filter()]
                                         }
                                         text={
                                             {
-                                                mine: 'Nenhum port jogável cabe na sua placa e na sua memória. Veja abaixo o que ficou de fora e por quê.',
-                                                following:
-                                                    'Abra um port e clique em Seguir: quando sair versão nova, o launcher avisa.',
-                                                all: 'O PortWatch não listou nenhum port agora.'
+                                                mine: t(
+                                                    'Nenhum port jogável cabe na sua placa e na sua memória. Veja abaixo o que ficou de fora e por quê.'
+                                                ),
+                                                following: t(
+                                                    'Abra um port e clique em Seguir: quando sair versão nova, o launcher avisa.'
+                                                ),
+                                                all: t('O PortWatch não listou nenhum port agora.')
                                             }[filter()]
                                         }
                                     />
@@ -355,7 +407,7 @@ export function Ranking() {
                             <Show when={left().length}>
                                 <details class="shrink-0 rounded-card px-4 py-3 text-sm panel">
                                     <summary class="cursor-pointer text-soft">
-                                        Fora do filtro ({left().length}): por que cada um ficou de fora
+                                        {t('Fora do filtro ({n}): por que cada um ficou de fora', { n: left().length })}
                                     </summary>
                                     <ul class="mt-2 flex max-h-48 flex-col gap-1.5 overflow-y-auto">
                                         <For each={left()}>
@@ -369,7 +421,7 @@ export function Ranking() {
                                                         {row.name}
                                                     </button>
                                                     <span class="text-soft">
-                                                        {row.fitNote ?? 'Sem dados para comparar com o seu PC.'}
+                                                        {row.fitNote ?? t('Sem dados para comparar com o seu PC.')}
                                                     </span>
                                                 </li>
                                             )}
@@ -378,12 +430,12 @@ export function Ranking() {
                                 </details>
                             </Show>
                             <footer class="flex shrink-0 items-center gap-4 text-xs text-soft">
-                                <span>Atualizado em {day(view().updated)}</span>
-                                <span>{view().testers.toLocaleString('pt-BR')} testers</span>
-                                <span>{view().reports.toLocaleString('pt-BR')} relatos</span>
+                                <span>{t('Atualizado em {date}', { date: day(view().updated) })}</span>
+                                <span>{t('{n} testers', { n: view().testers.toLocaleString(locale()) })}</span>
+                                <span>{t('{n} relatos', { n: view().reports.toLocaleString(locale()) })}</span>
                                 <span class="flex-1" />
                                 <button type="button" class="link" onClick={() => open(SITE)}>
-                                    Dados: PortWatch
+                                    {t('Dados: PortWatch')}
                                 </button>
                             </footer>
                         </>

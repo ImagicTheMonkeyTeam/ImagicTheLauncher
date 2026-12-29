@@ -63,18 +63,24 @@ pub struct Settings {
     pub read_news: Vec<String>,
     pub mods: BTreeMap<String, BTreeMap<String, ModInstall>>,
     pub discord: Option<bool>,
+    /// "pt", "en" or "es"; `None` follows Windows.
+    pub language: Option<String>,
     pub backup_keep: Option<u32>,
     pub wizard_done: bool,
     /// Launch options chosen per port: port id, then option key, then value.
     pub options: BTreeMap<String, BTreeMap<String, String>>,
     /// Installed ports update by themselves on open and on each refresh (`None`: on).
     pub auto_update: Option<bool>,
+    /// Using the launcher with a game controller (`None`: on).
+    pub gamepad: Option<bool>,
     /// Ports the person follows: a new version of each is announced.
     pub following: Vec<String>,
     /// Newest version seen of each followed port, to tell when another one comes out.
     pub seen_tags: BTreeMap<String, String>,
     /// Ports that changed version whose notes the person has not opened or dismissed yet.
     pub update_notes: BTreeMap<String, UpdateNotes>,
+    /// Mod profiles: game folder, then port id.
+    pub profiles: BTreeMap<String, BTreeMap<String, crate::profiles::Profiles>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -99,7 +105,7 @@ impl Settings {
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let body = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        crate::cache::atomic_write(path, &body).map_err(|e| format!("Não foi possível salvar as preferências: {e}"))
+        crate::cache::atomic_write(path, &body).map_err(|e| tr!("Não foi possível salvar as preferências: {error}", error = e))
     }
 
     pub fn install(&self, port: &str) -> Option<&Install> {
@@ -108,6 +114,22 @@ impl Settings {
 
     pub fn mods_here(&self) -> BTreeMap<String, ModInstall> {
         self.game_dir.as_deref().and_then(|d| self.mods.get(&game_key(d))).cloned().unwrap_or_default()
+    }
+
+    /// The mod profiles of a port in this game folder.
+    pub fn profiles_here(&self, port: &str) -> crate::profiles::Profiles {
+        self.game_dir.as_deref().and_then(|d| self.profiles.get(&game_key(d))?.get(port)).cloned().unwrap_or_default()
+    }
+
+    /// The mods the launcher installed in this port, by id.
+    pub fn port_mods_here(&self, port: &str) -> crate::profiles::Installed {
+        let prefix = format!("{port}/");
+        self.mods_here().into_iter().filter_map(|(k, v)| Some((k.strip_prefix(&prefix)?.to_string(), v))).collect()
+    }
+
+    pub fn record_profiles(&mut self, port: &str, profiles: crate::profiles::Profiles) {
+        let Some(dir) = self.game_dir.as_deref().map(game_key) else { return };
+        self.profiles.entry(dir).or_default().insert(port.into(), profiles);
     }
 
     pub fn record_mod(&mut self, key: String, install: Option<ModInstall>) {
@@ -137,6 +159,10 @@ impl Settings {
             }
             if let Some(mods) = self.mods.get_mut(&dir) {
                 mods.retain(|k, _| !k.starts_with(&format!("{port}/")));
+            }
+            // The profiles stay for a reinstall (mods gone are said when applied); none is in use.
+            if let Some(p) = self.profiles.get_mut(&dir).and_then(|p| p.get_mut(port)) {
+                p.active = None;
             }
         }
         self.pinned.remove(port);
@@ -224,7 +250,12 @@ mod tests {
         s.pinned.insert("p".into(), "v1".into());
         s.options.insert("p".into(), [("k".to_string(), "v".to_string())].into());
         s.seen_tags.insert("p".into(), "v1".into());
+        let mut profiles = crate::profiles::Profiles::default();
+        profiles.save("x", &s.port_mods_here("p"), false).unwrap();
+        s.record_profiles("p", profiles);
         s.forget_install("p");
+        assert_eq!((s.profiles_here("p").list.len(), s.profiles_here("p").active), (1, None));
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().profiles.is_empty());
         assert!(s.install("p").is_none() && s.install("q").is_some());
         assert_eq!(s.mods_here().keys().collect::<Vec<_>>(), ["pq/a"], "only this port's mods");
         assert!(s.pinned.is_empty() && s.options.is_empty());

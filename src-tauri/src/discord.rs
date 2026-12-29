@@ -72,11 +72,11 @@ pub fn activity(game: Option<&str>, started: u64, pid: u32) -> serde_json::Value
     let activity = match game {
         Some(port) => serde_json::json!({
             "details": crate::portwatch::clean(port, 100),
-            "state": "Aberto pelo ImagicTheLauncher",
+            "state": tr!("Aberto pelo ImagicTheLauncher"),
             "timestamps": { "start": started }
         }),
         None => {
-            serde_json::json!({ "details": "No ImagicTheLauncher", "state": "Escolhendo um port" })
+            serde_json::json!({ "details": tr!("No ImagicTheLauncher"), "state": tr!("Escolhendo um port") })
         }
     };
     serde_json::json!({ "cmd": "SET_ACTIVITY", "nonce": started.to_string(), "args": { "pid": pid, "activity": activity } })

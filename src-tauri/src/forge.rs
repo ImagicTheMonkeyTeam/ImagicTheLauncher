@@ -59,11 +59,11 @@ pub fn parse(host: &str, bytes: &[u8]) -> Option<Vec<Release>> {
 pub async fn pick(http: &reqwest::Client, dir: &Path, gh: &GitHub, entry: &Entry, host: &str, url: &str) -> Result<(String, PickedAsset), String> {
     let fetched = cache::fetch(http, dir, url, 10 * 60, false, 4 << 20, |b| parse(host, b).is_some())
         .await
-        .map_err(|_| format!("Não foi possível consultar as versões no {host}."))?;
-    let releases = parse(host, &fetched.body).ok_or("Dados guardados inválidos.")?;
-    let release = github::best(&releases, &entry.tag_prefix, entry.stable_only).stable.ok_or("Este mod ainda não tem versão publicada.")?;
+        .map_err(|_| tr!("Não foi possível consultar as versões no {host}.", host = host))?;
+    let releases = parse(host, &fetched.body).ok_or_else(|| tr!("Dados guardados inválidos."))?;
+    let release = github::best(&releases, &entry.tag_prefix, entry.stable_only).stable.ok_or_else(|| tr!("Este mod ainda não tem versão publicada."))?;
     let port = entry.as_port();
-    let (_, variant) = port.variant(crate::portwatch::Vendor::Unknown).ok_or("Mod inválido.")?;
+    let (_, variant) = port.variant(crate::portwatch::Vendor::Unknown).ok_or_else(|| tr!("Mod inválido."))?;
     let asset = github::pick_asset(&release.assets, variant, &release.tag_name, &entry.tag_prefix)?;
     let sha256 = resolve::checksum(gh, &release.assets, &asset.name, asset.digest.as_deref()).await;
     Ok((

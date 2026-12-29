@@ -12,17 +12,18 @@ import { Changelog } from '@/launcher/Changelog';
 import { boot, labOn, launcherUpdate, page, playing, portName, pushBanner, setPage, unread } from '@/launcher/store';
 import type { Page, Section } from '@/launcher/types';
 import { call, reason } from '@/lib/api';
+import { t } from '@/lib/i18n';
 
-const NAV: { page: Page['name']; label: string; icon: string }[] = [
-    { page: 'ranking', label: 'Ranking', icon: ranking },
-    { page: 'coming', label: 'Chegando', icon: rocket },
-    { page: 'mods', label: 'Mods', icon: pkg },
-    { page: 'servers', label: 'Servidores', icon: group },
-    { page: 'news', label: 'Novidades', icon: message },
-    { page: 'settings', label: 'Configurações', icon: settings }
+export const NAV: { page: Page['name']; label: string; icon: string }[] = [
+    { page: 'ranking', label: /* t */ 'Ranking', icon: ranking },
+    { page: 'coming', label: /* t */ 'Chegando', icon: rocket },
+    { page: 'mods', label: /* t */ 'Mods', icon: pkg },
+    { page: 'servers', label: /* t */ 'Servidores', icon: group },
+    { page: 'news', label: /* t */ 'Novidades', icon: message },
+    { page: 'settings', label: /* t */ 'Configurações', icon: settings }
 ];
 
-const VENDOR = { nvidia: 'NVIDIA', amd: 'AMD', intel: 'Intel', unknown: 'Placa desconhecida' };
+const VENDOR = { nvidia: 'NVIDIA', amd: 'AMD', intel: 'Intel', unknown: /* t */ 'Placa desconhecida' };
 
 export function Sidebar() {
     const [log, setLog] = createSignal<Section[] | null>(null);
@@ -57,7 +58,7 @@ export function Sidebar() {
                             onClick={() => setPage({ name: item.page } as Page)}
                         >
                             <Glyph svg={item.icon} class={`size-5 ${active(item.page) ? 'text-flame' : ''}`} />
-                            <span class="flex-1 text-left">{item.label}</span>
+                            <span class="flex-1 text-left">{t(item.label)}</span>
                             <Show when={item.page === 'news' && unread() > 0}>
                                 <span class="grid h-5 min-w-5 place-items-center rounded-tag bg-lift px-1.5 text-caption font-semibold">
                                     {unread()}
@@ -72,7 +73,7 @@ export function Sidebar() {
                 {(id) => (
                     <div class="flex items-center gap-2 rounded-field px-3 py-2.5 text-sm panel">
                         <span class="size-2 animate-pulse rounded-full bg-ok" />
-                        <span class="truncate">Jogando {portName(id())}</span>
+                        <span class="truncate">{t('Jogando {name}', { name: portName(id()) })}</span>
                     </div>
                 )}
             </Show>
@@ -82,7 +83,7 @@ export function Sidebar() {
                         <div class="flex items-center gap-2 text-xs text-soft">
                             <Glyph svg={cpu} class="size-4" />
                             <span class="truncate" title={b().system.gpu ?? ''}>
-                                {b().system.gpu ?? VENDOR[b().vendor]}
+                                {b().system.gpu ?? t(VENDOR[b().vendor])}
                             </span>
                         </div>
                         <button
@@ -95,14 +96,18 @@ export function Sidebar() {
                                         pushBanner({
                                             id: 'changelog-err',
                                             tone: 'danger',
-                                            text: `Não foi possível abrir as versões: ${reason(error)}`
+                                            text: t('Não foi possível abrir as versões: {error}', {
+                                                error: reason(error)
+                                            })
                                         })
                                     )
                             }
                         >
                             v{b().version}
                             <Show when={launcherUpdate()}>
-                                {(v) => <span class="ml-2 text-flame">v{v()} disponível</span>}
+                                {(v) => (
+                                    <span class="ml-2 text-flame">{t('v{version} disponível', { version: v() })}</span>
+                                )}
                             </Show>
                         </button>
                     </div>
@@ -110,7 +115,7 @@ export function Sidebar() {
             </Show>
             <Show when={log()}>
                 {/* Shown over the page like every dialog, not squeezed into the 15rem sidebar. */}
-                {(sections) => <Changelog title="Versões" sections={sections()} onClose={() => setLog(null)} />}
+                {(sections) => <Changelog title={t('Versões')} sections={sections()} onClose={() => setLog(null)} />}
             </Show>
         </aside>
     );

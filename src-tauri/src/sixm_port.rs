@@ -94,7 +94,7 @@ pub fn run(exe: &Path, args: &[OsString], limit: Duration) -> Result<Output, Str
                 }
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("O instalador do 6M não terminou em {} segundos e foi fechado.", limit.as_secs()));
+                return Err(tr!("O instalador do 6M não terminou em {seconds} segundos e foi fechado.", seconds = limit.as_secs()));
             }
             None => std::thread::sleep(Duration::from_millis(100)),
         }
@@ -149,35 +149,36 @@ pub fn check(output: &Output, engine: &Path) -> Checked {
     })();
     match plan {
         Some(p) => Checked::Ready(p),
-        None => Checked::Failed("O instalador do 6M não reconheceu o motor deste port. Não vamos instalar às cegas.".into()),
+        None => Checked::Failed(tr!("O instalador do 6M não reconheceu o motor deste port. Não vamos instalar às cegas.")),
     }
 }
 
 /// The program's own reason, with what it means in Portuguese.
 pub fn explain(err: &str) -> String {
-    let said = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("sem mensagem").trim();
+    let said = err.lines().rev().find(|l| !l.trim().is_empty()).map(str::to_string).unwrap_or_else(|| tr!("sem mensagem"));
+    let said = said.trim();
     let said = said.strip_prefix("FasterMP Launcher: ").unwrap_or(said);
     let what = [
-        ("isn't a runner FasterMP knows", "O 6M não reconhece o motor deste port."),
-        ("No runner", "O 6M não reconhece o motor deste port."),
-        ("game executable", "O 6M não achou o executável do jogo."),
-        ("Could not verify the FasterMP download", "Não deu para baixar e conferir o 6M. Verifique sua internet. Nenhuma DLL mudou."),
-        ("antivirus. Allow", "O antivírus apagou o arquivo. Libere a pasta do port nele e tente de novo."),
-        ("still has the old", "Algo ainda usa o arquivo antigo. Feche o jogo e tente de novo."),
-        ("Could not lock the mods folder", "Outro instalador do 6M está usando a pasta. Feche-o e tente de novo."),
+        ("isn't a runner FasterMP knows", /* t */ "O 6M não reconhece o motor deste port."),
+        ("No runner", /* t */ "O 6M não reconhece o motor deste port."),
+        ("game executable", /* t */ "O 6M não achou o executável do jogo."),
+        ("Could not verify the FasterMP download", /* t */ "Não deu para baixar e conferir o 6M. Verifique sua internet. Nenhuma DLL mudou."),
+        ("antivirus. Allow", /* t */ "O antivírus apagou o arquivo. Libere a pasta do port nele e tente de novo."),
+        ("still has the old", /* t */ "Algo ainda usa o arquivo antigo. Feche o jogo e tente de novo."),
+        ("Could not lock the mods folder", /* t */ "Outro instalador do 6M está usando a pasta. Feche-o e tente de novo."),
     ]
     .iter()
     .find(|(mark, _)| said.contains(mark))
-    .map_or("O instalador do 6M parou com erro.", |(_, text)| text);
-    format!("{what} Mensagem dele: {said}")
+    .map_or(/* t */ "O instalador do 6M parou com erro.", |(_, text)| text);
+    tr!("{what} Mensagem dele: {said}", what = crate::i18n::text(what), said = said)
 }
 
 /// What an install that ended well has to add.
 pub fn remark(output: &Output) -> Option<String> {
     if output.out.contains("is running: nothing changes") || output.out.contains("The game is running") {
-        return Some("Há um jogo aberto: os arquivos novos ficaram esperando. Feche o jogo e clique em Atualizar.".into());
+        return Some(tr!("Há um jogo aberto: os arquivos novos ficaram esperando. Feche o jogo e clique em Atualizar."));
     }
-    output.out.contains("Update unavailable").then(|| "Não deu para checar versão nova agora: ficou a que já estava.".into())
+    output.out.contains("Update unavailable").then(|| tr!("Não deu para checar versão nova agora: ficou a que já estava."))
 }
 
 fn mark(dir: &Path) -> Vec<String> {
@@ -231,7 +232,7 @@ pub fn remove(folders: &[PathBuf]) -> Result<(), String> {
         for name in &names {
             let file = dir.join(name);
             match std::fs::remove_file(&file) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("Não deu para apagar {}: {}. Feche o jogo e o 6M e tente de novo.", file.display(), io_message(&e))),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(tr!("Não deu para apagar {path}: {error}. Feche o jogo e o 6M e tente de novo.", path = file.display(), error = io_message(&e))),
                 _ => {}
             }
             let beside = [format!("{name}.new"), format!("{name}.before-launcher.bak"), format!("{name}.old")];

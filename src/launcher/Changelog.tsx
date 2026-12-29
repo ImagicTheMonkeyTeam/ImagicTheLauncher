@@ -5,6 +5,7 @@ import { SectionTitle } from '@/components/SectionTitle';
 import { Tag } from '@/components/Tag';
 import { Inline } from '@/launcher/Markdown';
 import type { Section } from '@/launcher/types';
+import { t } from '@/lib/i18n';
 
 interface Props {
     title: string;
@@ -14,7 +15,9 @@ interface Props {
 
 const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
+// As etiquetas são gravadas em português nos três idiomas.
 const TAG_TONE = { NOVO: 'accent', CORRIGIDO: 'ok', MELHOROU: 'plain' } as const;
+const TAGS = [/* t */ 'NOVO', /* t */ 'CORRIGIDO', /* t */ 'MELHOROU'];
 
 export function SectionList(props: { sections: Section[] }) {
     return (
@@ -33,7 +36,7 @@ export function SectionList(props: { sections: Section[] }) {
                                             <Show when={item.tag}>
                                                 {(tag) => (
                                                     <Tag tone={TAG_TONE[tag() as keyof typeof TAG_TONE] ?? 'plain'}>
-                                                        {tag()}
+                                                        {TAGS.includes(tag()) ? t(tag()) : tag()}
                                                     </Tag>
                                                 )}
                                             </Show>
@@ -54,7 +57,11 @@ export function SectionList(props: { sections: Section[] }) {
 
 export function Changelog(props: Props) {
     return (
-        <Modal title={props.title} onClose={props.onClose} actions={<Button onClick={props.onClose}>Fechar</Button>}>
+        <Modal
+            title={props.title}
+            onClose={props.onClose}
+            actions={<Button onClick={props.onClose}>{t('Fechar')}</Button>}
+        >
             <div class="-mx-2 max-h-[50vh] overflow-y-auto px-2">
                 <SectionList sections={props.sections} />
             </div>

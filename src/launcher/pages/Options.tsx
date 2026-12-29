@@ -7,6 +7,7 @@ import settings from '@/icons/settings.svg?raw';
 import { boot, copyText, playing, portEdited, pushBanner } from '@/launcher/store';
 import type { CommandView } from '@/launcher/types';
 import { call, reason, settled } from '@/lib/api';
+import { t } from '@/lib/i18n';
 
 const DEFAULT = '';
 
@@ -32,33 +33,38 @@ export function LaunchOptions(props: { id: string }) {
             when={settled(view)}
             fallback={
                 <Show when={view.state === 'errored'}>
-                    <SectionTitle icon={settings}>Opções de lançamento</SectionTitle>
-                    <Note>Não foi possível ler as opções deste port. {reason(view.error)}</Note>
+                    <SectionTitle icon={settings}>{t('Opções de lançamento')}</SectionTitle>
+                    <Note>
+                        {t('Não foi possível ler as opções deste port. {error}', { error: reason(view.error) })}
+                    </Note>
                 </Show>
             }
         >
             {(v) => (
                 <>
-                    <SectionTitle icon={settings}>Opções de lançamento</SectionTitle>
+                    <SectionTitle icon={settings}>{t('Opções de lançamento')}</SectionTitle>
                     <Show
                         when={v().options.length}
-                        fallback={<Note>O autor não documenta opções por variável ou argumento.</Note>}
+                        fallback={<Note>{t('O autor não documenta opções por variável ou argumento.')}</Note>}
                     >
                         <div class="flex flex-col gap-1.5">
                             <For each={v().options}>
                                 {(o) => (
                                     <div class="flex shrink-0 flex-col gap-2 rounded-field px-4 py-3 text-sm panel">
                                         <span class="flex min-w-0 items-baseline gap-3">
-                                            <b class="shrink-0 text-strong">{o.label}</b>
+                                            <b class="shrink-0 text-strong">{t(o.label)}</b>
                                             <span class="truncate font-mono text-xs text-soft">
-                                                {o.kind === 'flag' ? 'argumento' : o.name} · fonte: {o.source}
+                                                {t('{name} · fonte: {source}', {
+                                                    name: o.kind === 'flag' ? t('argumento') : o.name,
+                                                    source: o.source
+                                                })}
                                             </span>
                                         </span>
                                         <div class="w-fit max-w-full">
                                             <Segmented
                                                 items={[
-                                                    { value: DEFAULT, label: 'Padrão' },
-                                                    ...o.values.map((c) => ({ value: c.value, label: c.label }))
+                                                    { value: DEFAULT, label: t('Padrão') },
+                                                    ...o.values.map((c) => ({ value: c.value, label: t(c.label) }))
                                                 ]}
                                                 active={v().chosen[o.key] ?? DEFAULT}
                                                 disabled={!!playing()}
@@ -66,7 +72,7 @@ export function LaunchOptions(props: { id: string }) {
                                             />
                                         </div>
                                         <Show when={o.help}>
-                                            <span class="text-xs text-soft">{o.help}</span>
+                                            <span class="text-xs text-soft">{t(o.help ?? '')}</span>
                                         </Show>
                                     </div>
                                 )}
@@ -74,17 +80,19 @@ export function LaunchOptions(props: { id: string }) {
                         </div>
                         <Note>
                             {playing()
-                                ? 'Feche o jogo para mudar as opções.'
-                                : 'Só opções que o README ou a documentação do autor descrevem. Padrão = o port decide.'}
+                                ? t('Feche o jogo para mudar as opções.')
+                                : t(
+                                      'Só opções que o README ou a documentação do autor descrevem. Padrão = o port decide.'
+                                  )}
                         </Note>
                     </Show>
                     <Show when={v().text}>
                         {(text) => (
                             <div class="flex shrink-0 flex-col gap-2">
                                 <div class="flex items-center justify-between text-xs text-soft">
-                                    <span>O que o Jogar vai rodar:</span>
-                                    <Button kind="outline" onClick={() => copyText(text(), 'Linha do Jogar copiada.')}>
-                                        Copiar
+                                    <span>{t('O que o botão Jogar executa:')}</span>
+                                    <Button kind="outline" onClick={() => copyText(text(), t('Comando copiado.'))}>
+                                        {t('Copiar')}
                                     </Button>
                                 </div>
                                 <pre class="overflow-x-auto whitespace-pre-wrap break-all well rounded-field p-3 font-mono text-xs text-soft">

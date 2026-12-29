@@ -6,6 +6,7 @@ import alert from '@/icons/circle-alert.svg?raw';
 import info from '@/icons/info.svg?raw';
 import type { PcCheck as Item } from '@/launcher/types';
 import { call, reason } from '@/lib/api';
+import { t } from '@/lib/i18n';
 
 const LOOK = {
     ok: { icon: check, tone: 'text-ok' },
@@ -35,13 +36,15 @@ export function PcCheck() {
         <div class="flex flex-col gap-1.5">
             <div class="flex items-center justify-between gap-4 rounded-field px-4 py-3 panel">
                 <span class="flex flex-col gap-1">
-                    <span class="text-sm text-ink">Checar meu PC</span>
+                    <span class="text-sm text-ink">{t('Checar meu PC')}</span>
                     <span class="text-xs text-soft">
-                        Windows, placa e driver de vídeo, memória e discos. Só leitura: o launcher não muda nada no PC.
+                        {t(
+                            'Windows, placa e driver de vídeo, memória e discos. Só leitura: o launcher não muda nada no PC.'
+                        )}
                     </span>
                 </span>
                 <Button kind="outline" disabled={busy()} onClick={run}>
-                    {busy() ? 'Checando…' : items() ? 'Checar de novo' : 'Checar'}
+                    {busy() ? t('Checando…') : items() ? t('Checar de novo') : t('Checar')}
                 </Button>
             </div>
             <Show when={error()}>{(e) => <p class="text-sm text-bad">{e()}</p>}</Show>

@@ -13,10 +13,14 @@ import type {
     Resolution,
     RuntimeProgress,
     Section,
-    Session
+    Session,
+    ShaderOutcome,
+    ShaderProgress,
+    StorageView
 } from '@/launcher/types';
 import { call, onEvent, open } from '@/lib/api';
 import { decimal, duration } from '@/lib/format';
+import { setLang, t } from '@/lib/i18n';
 
 export interface Banner {
     id: string;
@@ -60,7 +64,33 @@ export const [cancelling, setCancelling] = createSignal<string | null>(null);
 export const [launcherProgress, setLauncherProgress] = createSignal<Progress | null>(null);
 /** "6M neste port" being put in or taken out. */
 export const [sixmWork, setSixmWork] = createSignal<{ id: string; removing: boolean } | null>(null);
-export const busy = () => !!launching() || !!runtimeProgress() || !!sixmWork() || Object.keys(progress()).length > 0;
+export const busy = () =>
+    !!launching() || !!runtimeProgress() || !!sixmWork() || !!preparing() || Object.keys(progress()).length > 0;
+
+/** The shader preparation under way, and how the last one of this run ended. */
+export const [preparing, setPreparing] = createSignal<{
+    id: string;
+    since: number;
+    progress: ShaderProgress | null;
+    stopping: boolean;
+} | null>(null);
+export const [prepared, setPrepared] = createSignal<{ id: string; outcome: ShaderOutcome } | null>(null);
+
+export async function prepareShaders(id: string) {
+    if (busy() || playing()) return;
+    setPrepared(null);
+    setPreparing({ id, since: Date.now(), progress: null, stopping: false });
+    const outcome = await call<ShaderOutcome>('shaders_prepare', { id }).catch(
+        (error): ShaderOutcome => ({ kind: 'failed', message: String(error) })
+    );
+    setPreparing(null);
+    setPrepared({ id, outcome });
+}
+
+export async function stopShaders() {
+    setPreparing((p) => p && { ...p, stopping: true });
+    await call('shaders_stop').catch((error) => pushBanner({ id: 'shaders', tone: 'danger', text: String(error) }));
+}
 
 const [catalogRequest, setCatalogRequest] = createSignal({ force: false });
 export const [catalog] = createRoot(() =>
@@ -101,6 +131,18 @@ export function dismissBanner(id: string) {
 /** Tag of an adopted port: the launcher cannot tell which release its files are. */
 export const UNKNOWN_TAG = 'desconhecida';
 
+/** A version as shown: the stored tag of an adopted port is a Portuguese word. */
+export const shownTag = (tag: string) => (tag === UNKNOWN_TAG ? t('desconhecida') : tag);
+
+export const PHASE = {
+    baixando: /* t */ 'Baixando',
+    conferindo: /* t */ 'Conferindo',
+    instalando: /* t */ 'Instalando',
+    copiando: /* t */ 'Copiando',
+    removendo: /* t */ 'Desinstalando',
+    pronto: /* t */ 'Pronto'
+};
+
 /** Ports whose update notes are open (only when the person asks). */
 export const [notesOpen, setNotesOpen] = createSignal<string[] | null>(null);
 
@@ -112,7 +154,7 @@ export async function markNotesSeen(ids: string[]) {
 
 const notesAction = (ids: string[]) => {
     const unread = ids.filter((id) => boot()?.settings.updateNotes[id]);
-    return unread.length ? { label: 'O que mudou', run: () => setNotesOpen(unread) } : undefined;
+    return unread.length ? { label: t('O que mudou'), run: () => setNotesOpen(unread) } : undefined;
 };
 
 export async function adoptPort(id: string, path: string) {
@@ -120,11 +162,19 @@ export async function adoptPort(id: string, path: string) {
     setProgress((p) => ({ ...p, [id]: { id, phase: 'copiando', done: 0, total: null } }));
     try {
         await call('adopt_confirm', { id, path });
-        pushBanner({ id: `port-result:${id}`, tone: 'success', text: `${portName(id)} adicionado. Já dá para jogar.` });
+        pushBanner({
+            id: `port-result:${id}`,
+            tone: 'success',
+            text: t('{name} adicionado. Já dá para jogar.', { name: portName(id) })
+        });
         await refreshBoot().catch(() => null);
         refetchCatalog();
     } catch (error) {
-        pushBanner({ id: `port-result:${id}`, tone: 'danger', text: `Erro ao adicionar ${portName(id)}: ${error}` });
+        pushBanner({
+            id: `port-result:${id}`,
+            tone: 'danger',
+            text: t('Erro ao adicionar {name}: {error}', { name: portName(id), error: String(error) })
+        });
     } finally {
         endProgress(id);
     }
@@ -146,7 +196,9 @@ export const portName = (id: string) =>
     manifest()?.ports.find((p) => p.id === id)?.name ?? (id === 'fastermp' ? '6M' : id);
 
 export async function refreshBoot() {
-    setBoot(await call<Boot>('boot'));
+    const next = await call<Boot>('boot');
+    setLang(next.language);
+    setBoot(next);
 }
 
 const endProgress = (id: string) =>
@@ -168,17 +220,21 @@ export async function installPort(id: string, tag: string | null = null, repair 
             pushBanner({
                 id: `port-result:${id}`,
                 tone: 'success',
-                text: `${portName(id)} ${install.tag} ${repair ? 'reparado' : 'instalado'}.`,
+                text: repair
+                    ? t('{name} {tag} reparado.', { name: portName(id), tag: install.tag })
+                    : t('{name} {tag} instalado.', { name: portName(id), tag: install.tag }),
                 action: repair ? undefined : notesAction([id])
             });
         return true;
     } catch (error) {
         // "Cancelar": the .part stays and the next try goes on from there, so it is no failure.
-        const cancelled = String(error).startsWith('Download cancelado');
+        const cancelled = cancelling() === id;
         pushBanner({
             id: `port-result:${id}`,
             tone: cancelled ? 'neutral' : 'danger',
-            text: cancelled ? String(error) : `Erro ao instalar ${portName(id)}: ${error}`
+            text: cancelled
+                ? String(error)
+                : t('Erro ao instalar {name}: {error}', { name: portName(id), error: String(error) })
         });
         return false;
     } finally {
@@ -201,11 +257,18 @@ export async function rollbackPort(id: string) {
         pushBanner({
             id: `port-result:${id}`,
             tone: 'success',
-            text: `${portName(id)} voltou para a ${install.tag}, sem baixar de novo. Fixado nela.`
+            text: t('{name} voltou para a {tag}, sem baixar de novo. Fixado nela.', {
+                name: portName(id),
+                tag: shownTag(install.tag)
+            })
         });
         await refreshBoot().catch(() => null);
     } catch (error) {
-        pushBanner({ id: `port-result:${id}`, tone: 'danger', text: `Erro ao voltar ${portName(id)}: ${error}` });
+        pushBanner({
+            id: `port-result:${id}`,
+            tone: 'danger',
+            text: t('Erro ao voltar {name}: {error}', { name: portName(id), error: String(error) })
+        });
     } finally {
         endProgress(id);
     }
@@ -220,12 +283,18 @@ export async function uninstallPort(id: string) {
         pushBanner({
             id: `port-result:${id}`,
             tone: 'success',
-            text: `${portName(id)} desinstalado.${done.savesInside ? ' Os saves que ficavam na pasta dele estão no backup.' : ''}`
+            text: done.savesInside
+                ? t('{name} desinstalado. Os saves que ficavam na pasta dele estão no backup.', { name: portName(id) })
+                : t('{name} desinstalado.', { name: portName(id) })
         });
         await refreshBoot().catch(() => null);
         refetchCatalog();
     } catch (error) {
-        pushBanner({ id: `port-result:${id}`, tone: 'danger', text: `Erro ao desinstalar ${portName(id)}: ${error}` });
+        pushBanner({
+            id: `port-result:${id}`,
+            tone: 'danger',
+            text: t('Erro ao desinstalar {name}: {error}', { name: portName(id), error: String(error) })
+        });
     } finally {
         endProgress(id);
     }
@@ -238,9 +307,17 @@ export async function installRuntimes(id: string, name?: string) {
     setRuntimeLog({ id, lines: [] });
     try {
         await call('runtimes_install', { id, name: name ?? null });
-        pushBanner({ id: `rt-result:${id}`, tone: 'success', text: `Runtimes do ${portName(id)} instalados.` });
+        pushBanner({
+            id: `rt-result:${id}`,
+            tone: 'success',
+            text: t('Runtimes do {name} instalados.', { name: portName(id) })
+        });
     } catch (error) {
-        pushBanner({ id: `rt-result:${id}`, tone: 'danger', text: `Erro nos runtimes do ${portName(id)}: ${error}` });
+        pushBanner({
+            id: `rt-result:${id}`,
+            tone: 'danger',
+            text: t('Erro nos runtimes do {name}: {error}', { name: portName(id), error: String(error) })
+        });
     } finally {
         setRuntimeProgress(null);
     }
@@ -258,10 +335,14 @@ export async function putSixm(id: string) {
         pushBanner({
             id: `sixm:${id}`,
             tone: remark ? 'neutral' : 'success',
-            text: remark ?? `6M instalado no ${portName(id)}.`
+            text: remark ?? t('6M instalado no {name}.', { name: portName(id) })
         });
     } catch (error) {
-        pushBanner({ id: `sixm:${id}`, tone: 'danger', text: `6M no ${portName(id)}: ${error}` });
+        pushBanner({
+            id: `sixm:${id}`,
+            tone: 'danger',
+            text: t('6M no {name}: {error}', { name: portName(id), error: String(error) })
+        });
     } finally {
         setSixmWork(null);
     }
@@ -272,9 +353,13 @@ export async function takeSixm(id: string) {
     setSixmWork({ id, removing: true });
     try {
         await call('sixm_port_remove', { id });
-        pushBanner({ id: `sixm:${id}`, tone: 'success', text: `6M tirado do ${portName(id)}.` });
+        pushBanner({ id: `sixm:${id}`, tone: 'success', text: t('6M tirado do {name}.', { name: portName(id) }) });
     } catch (error) {
-        pushBanner({ id: `sixm:${id}`, tone: 'danger', text: `6M no ${portName(id)}: ${error}` });
+        pushBanner({
+            id: `sixm:${id}`,
+            tone: 'danger',
+            text: t('6M no {name}: {error}', { name: portName(id), error: String(error) })
+        });
     } finally {
         setSixmWork(null);
     }
@@ -302,20 +387,29 @@ export const copyText = (text: string, ok: string) =>
     navigator.clipboard
         .writeText(text)
         .then(() => pushBanner({ id: `copy:${ok}`, tone: 'success', text: ok }))
-        .catch(() => pushBanner({ id: 'copy-err', tone: 'danger', text: 'Não foi possível copiar.' }));
+        .catch(() => pushBanner({ id: 'copy-err', tone: 'danger', text: t('Não foi possível copiar.') }));
+
+export const storageInfo = () => call<StorageView | null>('storage_info').catch(() => null);
 
 export async function updateLauncher() {
+    // The portable copy is updated by hand: the installer would turn it into an installed one.
+    const where = await storageInfo();
+    if (where?.portable) return open(where.releases);
     pushBanner({
         id: 'launcher-auto',
         tone: 'primary',
-        text: `Atualizando o launcher para a v${launcherUpdate()}…`,
+        text: t('Atualizando o launcher para a v{version}…', { version: launcherUpdate() ?? '' }),
         progress: launcherProgress
     });
     try {
         await call('update_install');
     } catch (error) {
         dismissBanner('launcher-auto');
-        pushBanner({ id: 'launcher-err', tone: 'danger', text: `Não foi possível atualizar o launcher: ${error}` });
+        pushBanner({
+            id: 'launcher-err',
+            tone: 'danger',
+            text: t('Não foi possível atualizar o launcher: {error}', { error: String(error) })
+        });
     } finally {
         setLauncherProgress(null);
     }
@@ -333,9 +427,17 @@ export async function packLogs() {
     setPacking(true);
     try {
         const path = await call<string>('logs_pack');
-        pushBanner({ id: 'pack', tone: 'success', text: `Logs empacotados, sem seus dados pessoais: ${path}` });
+        pushBanner({
+            id: 'pack',
+            tone: 'success',
+            text: t('Logs empacotados, sem seus dados pessoais: {path}', { path })
+        });
     } catch (error) {
-        pushBanner({ id: 'pack', tone: 'danger', text: `Não foi possível empacotar os logs: ${error}` });
+        pushBanner({
+            id: 'pack',
+            tone: 'danger',
+            text: t('Não foi possível empacotar os logs: {error}', { error: String(error) })
+        });
     } finally {
         setPacking(false);
     }
@@ -345,10 +447,10 @@ export const [sessionEnded, setSessionEnded] = createSignal(0);
 
 export const sessionText = (s: Session) =>
     [
-        `${duration(s.seconds)} de jogo`,
-        s.fps ? `FPS médio ${decimal(s.fps.avg, 0)}` : null,
-        s.crashed ? 'fechou com erro' : null,
-        s.noMods ? 'sem mods' : null
+        t('{time} de jogo', { time: duration(s.seconds) }),
+        s.fps ? t('FPS médio {fps}', { fps: decimal(s.fps.avg, 0) }) : null,
+        s.crashed ? t('fechou com erro') : null,
+        s.noMods ? t('sem mods') : null
     ]
         .filter(Boolean)
         .join(' · ');
@@ -367,7 +469,7 @@ async function pollPlaying() {
             id: `session:${session.port}`,
             tone: 'neutral',
             text: `${portName(session.port)}: ${sessionText(session)}.`,
-            action: report ? { label: 'Relatar no PortWatch', run: () => open(report) } : undefined
+            action: report ? { label: t('Relatar no PortWatch'), run: () => open(report) } : undefined
         });
     }
     const exit = await call<ExitView | null>('port_exit').catch(() => null);
@@ -379,9 +481,13 @@ async function pollPlaying() {
     pushBanner({
         id: `exit:${exit.id}`,
         tone: 'danger',
-        text: `${portName(exit.id)} fechou com erro${exit.code ? ` (${exit.code})` : ''}. ${exit.advice?.problem ?? ''}`,
+        text: `${
+            exit.code
+                ? t('{name} fechou com erro ({code}).', { name: portName(exit.id), code: exit.code })
+                : t('{name} fechou com erro.', { name: portName(exit.id) })
+        } ${exit.advice?.problem ?? ''}`,
         action: {
-            label: 'O que fazer',
+            label: t('O que fazer'),
             run: () => {
                 clearBanner(`exit:${exit.id}`);
                 setPage({ name: 'port', id: exit.id });
@@ -404,7 +510,11 @@ export const following = () => boot()?.settings.following ?? [];
 
 export async function toggleFollow(id: string) {
     await call('set_follow', { id, on: !following().includes(id) }).catch((error) =>
-        pushBanner({ id: 'follow-err', tone: 'danger', text: `Não foi possível salvar: ${error}` })
+        pushBanner({
+            id: 'follow-err',
+            tone: 'danger',
+            text: t('Não foi possível salvar: {error}', { error: String(error) })
+        })
     );
     await refreshBoot().catch(() => null);
 }
@@ -434,9 +544,9 @@ async function checkInstalled(updates: { id: string; tag: string }[]) {
             pushBanner({
                 id: `port:${id}:${tag}`,
                 tone: 'primary',
-                text: `${portName(id)} ${tag} disponível.`,
+                text: t('{name} {tag} disponível.', { name: portName(id), tag }),
                 action: {
-                    label: 'Atualizar',
+                    label: t('Atualizar'),
                     run: () => {
                         setPage({ name: 'port', id });
                         installPort(id);
@@ -446,7 +556,11 @@ async function checkInstalled(updates: { id: string; tag: string }[]) {
             continue;
         }
         if (playing() || busy()) break;
-        pushBanner({ id: `auto:${id}`, tone: 'primary', text: `Atualizando ${portName(id)} para ${tag}…` });
+        pushBanner({
+            id: `auto:${id}`,
+            tone: 'primary',
+            text: t('Atualizando {name} para {tag}…', { name: portName(id), tag })
+        });
         if (await installPort(id, null, false, true)) {
             done.push(`${portName(id)} ${tag}`);
             changed.push(id);
@@ -457,7 +571,7 @@ async function checkInstalled(updates: { id: string; tag: string }[]) {
         pushBanner({
             id: 'auto-summary',
             tone: 'success',
-            text: `Atualizado sozinho: ${done.join(', ')}. Saves e configurações mantidos.`,
+            text: t('Atualizado sozinho: {list}. Saves e configurações mantidos.', { list: done.join(', ') }),
             action: notesAction(changed)
         });
 }
@@ -469,9 +583,9 @@ function announceFollowed(released: Released[]) {
         pushBanner({
             id: `follow:${r.id}:${r.tag}`,
             tone: 'primary',
-            text: `${r.name} ${r.tag} saiu.`,
+            text: t('{name} {tag} saiu.', { name: r.name, tag: r.tag }),
             action: {
-                label: 'Ver',
+                label: t('Ver'),
                 run: () => {
                     clearBanner(`follow:${r.id}:${r.tag}`);
                     setPage({ name: 'port', id: r.id });
@@ -503,7 +617,7 @@ async function playFromShortcut() {
         setPage({ name: 'port', id });
         await refreshBoot().catch(() => null);
         if (playing() || launching()) {
-            const text = `${portName(playing() ?? launching() ?? id)} já está aberto ou abrindo.`;
+            const text = t('{name} já está aberto ou abrindo.', { name: portName(playing() ?? launching() ?? id) });
             pushBanner({ id: `launch:${id}`, tone: 'neutral', text });
             return;
         }
@@ -528,11 +642,24 @@ async function checkLauncher(auto: boolean) {
         });
     setLauncherUpdate(version);
     if (!version) return false;
+    const where = await storageInfo();
+    if (where?.portable) {
+        pushBanner({
+            id: `launcher:${version}`,
+            tone: 'primary',
+            text: t(
+                'Launcher v{version} disponível. A versão portátil não se atualiza sozinha: baixe na página do launcher.',
+                { version }
+            ),
+            action: { label: t('Abrir página'), run: () => open(where.releases) }
+        });
+        return false;
+    }
     if (auto) {
         pushBanner({
             id: 'launcher-auto',
             tone: 'primary',
-            text: `Atualizando o launcher para a v${version}…`,
+            text: t('Atualizando o launcher para a v{version}…', { version }),
             progress: launcherProgress
         });
         return call('update_install')
@@ -546,8 +673,8 @@ async function checkLauncher(auto: boolean) {
     pushBanner({
         id: `launcher:${version}`,
         tone: 'primary',
-        text: `Launcher v${version} disponível.`,
-        action: { label: 'Atualizar', run: updateLauncher }
+        text: t('Launcher v{version} disponível.', { version }),
+        action: { label: t('Atualizar'), run: updateLauncher }
     });
     return false;
 }
@@ -564,6 +691,9 @@ export async function start() {
         if (progress()[p.id]) setProgress((all) => ({ ...all, [p.id]: p }));
     });
     onEvent<Progress>('update-progress', setLauncherProgress);
+    onEvent<{ id: string; progress: ShaderProgress | null }>('shader-progress', (tick) => {
+        setPreparing((p) => (p && p.id === tick.id ? { ...p, progress: tick.progress } : p));
+    });
     onEvent<RuntimeProgress>('runtime-progress', (p) => {
         if (runtimeProgress()?.id !== p.id) return;
         if (p.finished) {
@@ -579,8 +709,18 @@ export async function start() {
     // keep the window empty); the port's own auto-update waits for it so both never race.
     // Opened by a shortcut: the game goes first, so the launcher only announces its own new version.
     onEvent<null>('play-request', () => playFromShortcut());
+    onEvent<null>('other-copy', () =>
+        pushBanner({
+            id: 'other-copy',
+            tone: 'neutral',
+            text: t('Você abriu outra cópia do launcher. Esta já estava aberta: feche para usar a outra.')
+        })
+    );
     const pending = call<boolean>('play_pending').catch(() => false);
     const launcherCheck = pending.then((shortcut) => checkLauncher(!shortcut));
+    storageInfo().then((where) => {
+        if (where?.warning) pushBanner({ id: 'portable', tone: 'danger', text: where.warning });
+    });
     let first: Boot;
     try {
         first = await call<Boot>('boot');
@@ -588,11 +728,12 @@ export async function start() {
         pushBanner({
             id: 'boot-err',
             tone: 'danger',
-            text: `Não foi possível iniciar: ${error}`,
-            action: { label: 'Tentar de novo', run: () => location.reload() }
+            text: t('Não foi possível iniciar: {error}', { error: String(error) }),
+            action: { label: t('Tentar de novo'), run: () => location.reload() }
         });
         return;
     }
+    setLang(first.language);
     setBoot(first);
     setPlaying(first.playing);
     const installed = Object.values(first.settings.installs).some((ports) => Object.keys(ports).length);
@@ -614,9 +755,9 @@ export async function start() {
                         id: 'no-game',
                         tone: 'neutral',
                         text: copies.length
-                            ? `Achamos ${copies.length} cópias do jogo. Escolha qual usar.`
-                            : 'Não achamos a pasta do jogo.',
-                        action: { label: 'Escolher', run: () => setPage({ name: 'settings' }) }
+                            ? t('Achamos {n} cópias do jogo. Escolha qual usar.', { n: copies.length })
+                            : t('Não achamos a pasta do jogo.'),
+                        action: { label: t('Escolher'), run: () => setPage({ name: 'settings' }) }
                     });
             });
     refreshNews();

@@ -1,9 +1,10 @@
-import { For, Match, onMount, Show, Switch } from 'solid-js';
+import { createEffect, For, Match, onCleanup, onMount, Show, Switch } from 'solid-js';
 import { Button } from '@/components/Button';
 import { Glyph } from '@/components/Glyph';
 import { Meter } from '@/components/Meter';
 import cancel from '@/icons/cancel-01.svg?raw';
 import { Changelog } from '@/launcher/Changelog';
+import { PadHints } from '@/launcher/PadHints';
 import { Coming } from '@/launcher/pages/Coming';
 import { Mods } from '@/launcher/pages/Mods';
 import { News } from '@/launcher/pages/News';
@@ -11,23 +12,30 @@ import { PortPage } from '@/launcher/pages/Port';
 import { Ranking } from '@/launcher/pages/Ranking';
 import { Servers } from '@/launcher/pages/Servers';
 import { SettingsPage } from '@/launcher/pages/Settings';
-import { Sidebar } from '@/launcher/Sidebar';
+import { NAV, Sidebar } from '@/launcher/Sidebar';
 import {
     banners,
+    boot,
     clearBanner,
     dismissBanner,
     labOn,
+    launching,
     notesOpen,
     page,
+    playing,
+    setPage,
     setWhatsNew,
     start,
     whatsNew,
     wizardOpen
 } from '@/launcher/store';
+import type { Page } from '@/launcher/types';
 import { UpdateNotes } from '@/launcher/UpdateNotes';
 import { WindowBar } from '@/launcher/WindowBar';
 import { Wizard } from '@/launcher/Wizard';
 import { call } from '@/lib/api';
+import { startGamepad } from '@/lib/gamepad';
+import { t } from '@/lib/i18n';
 
 const TONES = {
     primary: 'border-flame/50',
@@ -38,6 +46,25 @@ const TONES = {
 
 export function App() {
     onMount(start);
+    createEffect(() => {
+        if (boot()?.settings.gamepad === false) return;
+        onCleanup(
+            startGamepad({
+                // With a port open the same controller is playing it.
+                active: () => !playing() && !launching() && document.hasFocus(),
+                back: () =>
+                    page().name === 'port'
+                        ? setPage({ name: 'ranking' })
+                        : document.querySelector<HTMLElement>('[aria-current="page"]')?.focus(),
+                turnPage: (step) => {
+                    const names = NAV.map((item) => item.page).filter((name) => name !== 'coming' || labOn());
+                    const here = page().name;
+                    const at = names.indexOf(here === 'port' ? 'ranking' : here);
+                    setPage({ name: names[(at + step + names.length) % names.length] } as Page);
+                }
+            })
+        );
+    });
 
     return (
         <div class="relative flex h-full w-full overflow-hidden bg-ground text-ink">
@@ -103,7 +130,7 @@ export function App() {
                                         </Show>
                                         <button
                                             type="button"
-                                            aria-label="Dispensar"
+                                            aria-label={t('Dispensar')}
                                             class="cursor-pointer text-soft transition hover:text-ink"
                                             onClick={() => dismissBanner(banner.id)}
                                         >
@@ -124,6 +151,7 @@ export function App() {
                     </div>
                 </Show>
             </main>
+            <PadHints />
             <Show when={wizardOpen()}>
                 <Wizard />
             </Show>
@@ -133,7 +161,7 @@ export function App() {
             <Show when={!wizardOpen() && whatsNew()}>
                 {(sections) => (
                     <Changelog
-                        title="O que mudou"
+                        title={t('O que mudou')}
                         sections={sections()}
                         onClose={() => {
                             setWhatsNew(null);

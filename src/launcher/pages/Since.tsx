@@ -13,6 +13,7 @@ import {
 } from '@/launcher/store';
 import type { SinceView, Undo } from '@/launcher/types';
 import { call, reason, settled } from '@/lib/api';
+import { t } from '@/lib/i18n';
 
 /** Inside the crash block: what changed since the port last worked. Facts and the way back, no blame. */
 export function Since(props: { id: string }) {
@@ -49,7 +50,7 @@ export function Since(props: { id: string }) {
                 <>
                     <Show when={v().changes.length}>
                         <div class="flex basis-full flex-col gap-1.5 pl-8">
-                            <b class="text-strong">Mudou desde a última vez que funcionou</b>
+                            <b class="text-strong">{t('Mudou desde a última vez que funcionou')}</b>
                             <For each={v().changes}>
                                 {(c) => (
                                     <div class="flex min-h-10 items-center gap-3">
@@ -69,11 +70,12 @@ export function Since(props: { id: string }) {
                     <Show when={v().offerNoMods}>
                         <div class="flex basis-full items-center gap-3 pl-8">
                             <span class="min-w-0 flex-1">
-                                Duas quedas seguidas sem nada ter mudado. Dá para abrir uma vez sem os mods; nada é
-                                apagado.
+                                {t(
+                                    'Duas quedas seguidas sem nada ter mudado. Dá para abrir uma vez sem os mods; nada é apagado.'
+                                )}
                             </span>
                             <Button kind="outline" disabled={locked()} onClick={playClean}>
-                                Jogar sem mods
+                                {t('Jogar sem mods')}
                             </Button>
                         </div>
                     </Show>

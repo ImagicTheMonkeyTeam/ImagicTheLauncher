@@ -39,40 +39,40 @@ fn exe_in(dir: &Path, names: &[String]) -> Option<(PathBuf, String)> {
 
 fn inspect(picked: &Path, game: &Path, port: &Port, protected: &[PathBuf]) -> Result<Found, String> {
     if port.exe.is_empty() {
-        return Err("Não sabemos qual é o programa deste port, então não dá para adotar uma pasta.".into());
+        return Err(tr!("Não sabemos qual é o programa deste port, então não dá para adotar uma pasta."));
     }
     let dest = game.join(&port.subdir);
-    let real = |p: &Path| std::fs::canonicalize(p).map_err(|_| "Essa pasta não existe mais.".to_string());
+    let real = |p: &Path| std::fs::canonicalize(p).map_err(|_| tr!("Essa pasta não existe mais."));
     let from = real(picked)?;
     let in_place = std::fs::canonicalize(&dest).is_ok_and(|d| d == from);
     if in_place {
         if std::fs::symlink_metadata(&dest).is_ok_and(|m| install::is_link(&m)) {
-            return Err("A pasta do port é um atalho para outro lugar. Escolha a pasta de verdade.".into());
+            return Err(tr!("A pasta do port é um atalho para outro lugar. Escolha a pasta de verdade."));
         }
     } else {
         if dest.exists() {
-            return Err(format!("Já existe uma pasta em {}. Se o port está nela, escolha essa pasta.", dest.display()));
+            return Err(tr!("Já existe uma pasta em {path}. Se o port está nela, escolha essa pasta.", path = dest.display()));
         }
-        saves::guard(picked, protected).map_err(|_| "Essa pasta é ampla demais. Escolha só a pasta do port.".to_string())?;
+        saves::guard(picked, protected).map_err(|_| tr!("Essa pasta é ampla demais. Escolha só a pasta do port."))?;
         let real_game = real(game)?;
         if from.starts_with(real_game.join(&port.subdir)) {
-            return Err("Escolha a própria pasta do port, não uma pasta dentro dela.".into());
+            return Err(tr!("Escolha a própria pasta do port, não uma pasta dentro dela."));
         }
         // The launcher deletes these on its own: never a source, or the copy would eat the original.
         if install::BESIDE.iter().any(|s| from.starts_with(real_game.join(format!("{}.{s}", port.subdir)))) {
-            return Err("Essa pasta é uma cópia que o launcher guarda deste port e pode apagar. Copie para outro lugar e escolha a cópia.".into());
+            return Err(tr!("Essa pasta é uma cópia que o launcher guarda deste port e pode apagar. Copie para outro lugar e escolha a cópia."));
         }
     }
-    let (base, exe) = exe_in(&from, &port.exe).ok_or_else(|| format!("Essa pasta não tem o {}. Escolha a pasta onde está o programa do port.", port.exe[0]))?;
+    let (base, exe) = exe_in(&from, &port.exe).ok_or_else(|| tr!("Essa pasta não tem o {exe}. Escolha a pasta onde está o programa do port.", exe = port.exe[0]))?;
     let inner = base.strip_prefix(&from).ok().filter(|r| !r.as_os_str().is_empty());
     if let (true, Some(top)) = (in_place, inner) {
-        return Err(format!("O port está dentro da pasta {} e os saves dele não seriam achados. Mova o conteúdo dela para {} e tente de novo.", top.display(), dest.display()));
+        return Err(tr!("O port está dentro da pasta {from} e os saves dele não seriam achados. Mova o conteúdo dela para {to} e tente de novo.", from = top.display(), to = dest.display()));
     }
     let picked = &inner.map_or_else(|| picked.to_path_buf(), |top| picked.join(top));
     let files = space::walk(picked);
     let size = files.iter().map(|(_, m)| m.len()).sum();
     if !in_place && (files.len() > MAX_FILES || size > MAX_BYTES) {
-        return Err(format!("Essa pasta tem {} em {} arquivos: não parece só a pasta do port.", space::readable(size), files.len()));
+        return Err(tr!("Essa pasta tem {size} em {count} arquivos: não parece só a pasta do port.", size = space::readable(size), count = files.len()));
     }
     Ok(Found { path: picked.to_string_lossy().into_owned(), dest: dest.to_string_lossy().into_owned(), in_place, exe, size, files: files.len() })
 }
@@ -83,7 +83,7 @@ fn copy_in(from: &Path, dest: &Path, mut progress: impl FnMut(u64)) -> Result<()
     let staged = PathBuf::from(format!("{}.new", dest.display()));
     install::clean_staged(dest);
     if staged.exists() {
-        return Err(format!("Já existe uma pasta em {}, de uma instalação interrompida. Mova ou apague essa pasta e tente de novo.", staged.display()));
+        return Err(tr!("Já existe uma pasta em {path}, de uma instalação interrompida. Mova ou apague essa pasta e tente de novo.", path = staged.display()));
     }
     let copied = (|| {
         std::fs::create_dir_all(&staged).map_err(io)?;
@@ -132,7 +132,7 @@ fn prepare(app: &App, id: &str) -> Res<(Port, PathBuf, Vec<PathBuf>)> {
     let port = app.port(id)?;
     let game = app.game_dir()?;
     if app.settings().install(id).is_some_and(|i| game.join(&i.exe).is_file()) {
-        return Err("Este port já está instalado.".into());
+        return Err(tr!("Este port já está instalado."));
     }
     let mut protected = crate::protected_dirs(&game, &port);
     let profile = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
@@ -146,7 +146,7 @@ pub async fn adopt_pick(handle: AppHandle, app: State<'_, App>, id: String) -> R
     use tauri_plugin_dialog::DialogExt;
     let (port, game, protected) = prepare(&app, &id)?;
     tokio::task::spawn_blocking(move || {
-        let Some(picked) = handle.dialog().file().set_title(format!("Pasta onde está o {}", port.name)).blocking_pick_folder() else {
+        let Some(picked) = handle.dialog().file().set_title(tr!("Pasta onde está o {name}", name = port.name)).blocking_pick_folder() else {
             return Ok(None);
         };
         inspect(&picked.into_path().map_err(|e| e.to_string())?, &game, &port, &protected).map(Some)
@@ -158,7 +158,7 @@ pub async fn adopt_pick(handle: AppHandle, app: State<'_, App>, id: String) -> R
 #[tauri::command]
 pub async fn adopt_confirm(handle: AppHandle, app: State<'_, App>, id: String, path: String) -> Res<Install> {
     let (port, game, protected) = prepare(&app, &id)?;
-    let _guard = app.claim(format!("a adoção do {}", port.name), "Feche o jogo antes de adicionar um port.")?;
+    let _guard = app.claim(tr!("a adoção do {name}", name = port.name), &tr!("Feche o jogo antes de adicionar um port."))?;
     install::writable(&game)?;
     let installed = tokio::task::spawn_blocking(move || {
         // Checked again: the path comes back from the screen.

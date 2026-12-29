@@ -50,7 +50,7 @@ fn lower(p: &Path) -> String {
 /// the game, the user profile, the launcher's own data. Compared after resolving links.
 pub fn guard(target: &Path, protected: &[PathBuf]) -> Result<(), String> {
     let t = real(target);
-    let refuse = || Err(format!("Recusado: {} não é uma pasta só de saves.", target.display()));
+    let refuse = || Err(tr!("Recusado: {path} não é uma pasta só de saves.", path = target.display()));
     if t.parent().is_none() || t.components().count() < 3 {
         return refuse();
     }
@@ -116,6 +116,42 @@ pub struct Backup {
     pub created: u64,
     pub reason: String,
     pub size: u64,
+    /// Name the person gave it; kept beside the zips, which are never rewritten.
+    pub label: Option<String>,
+}
+
+const NAMES: &str = "nomes.json";
+const MAX_LABEL: usize = 60;
+
+/// File name of a backup, then the name the person gave it. `Err` when the file is there but
+/// cannot be read: then nothing rotates and nothing is written over it.
+fn labels(dir: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let path = dir.join(NAMES);
+    let unreadable = || tr!("Não foi possível ler os nomes dos backups em {path}. Mova esse arquivo para outro lugar e tente de novo.", path = path.display());
+    match std::fs::read(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(_) => Err(unreadable()),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| unreadable()),
+    }
+}
+
+/// Names a backup, or takes the name away (empty). A named backup never rotates out.
+pub fn set_label(dir: &Path, name: &str, label: &str) -> Result<(), String> {
+    if !safe_name(name) || !dir.join(name).is_file() {
+        return Err(tr!("Esse backup não existe mais."));
+    }
+    let label = label.trim();
+    if label.chars().count() > MAX_LABEL || label.chars().any(char::is_control) {
+        return Err(tr!("O nome do backup pode ter até {max} letras, sem caracteres de controle.", max = MAX_LABEL));
+    }
+    let mut all = labels(dir)?;
+    all.retain(|file, _| dir.join(file).is_file());
+    match label.is_empty() {
+        true => all.remove(name),
+        false => all.insert(name.into(), label.into()),
+    };
+    let body = serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?;
+    crate::cache::atomic_write(&dir.join(NAMES), &body).map_err(io)
 }
 
 // The port's scratch folder is not part of the save.
@@ -159,7 +195,7 @@ fn parse(name: &str, size: u64) -> Option<Backup> {
     let stem = name.strip_suffix(".zip")?;
     let (created, reason) = stem.split_once('-')?;
     let reason = reason.split('~').next().unwrap_or(reason);
-    Some(Backup { name: name.into(), created: created.parse().ok()?, reason: reason.into(), size })
+    Some(Backup { name: name.into(), created: created.parse().ok()?, reason: reason.into(), size, label: None })
 }
 
 /// Newest first.
@@ -168,14 +204,22 @@ pub fn list(dir: &Path) -> Vec<Backup> {
         .map(|r| r.flatten().filter_map(|e| parse(&e.file_name().to_string_lossy(), e.metadata().map(|m| m.len()).unwrap_or(0))).collect())
         .unwrap_or_default();
     out.sort_by(|a, b| b.created.cmp(&a.created).then(b.name.cmp(&a.name)));
+    let mut names = labels(dir).unwrap_or_default();
+    for b in &mut out {
+        b.label = names.remove(&b.name);
+    }
     out
 }
 
-/// Backups the launcher makes on its own; only these rotate. Manual and imported ones stay until deleted.
+/// Backups the launcher makes on its own; only these rotate, and not once named. Manual and imported ones stay until deleted.
 const AUTOMATIC: &[&str] = &["jogar", "atualizar", "restaurar"];
 
 pub fn prune(dir: &Path, keep: usize) {
-    for old in list(dir).into_iter().filter(|b| AUTOMATIC.contains(&b.reason.as_str())).skip(keep.max(1)) {
+    // Without the names we cannot tell which ones must stay: none goes.
+    if labels(dir).is_err() {
+        return;
+    }
+    for old in list(dir).into_iter().filter(|b| b.label.is_none() && AUTOMATIC.contains(&b.reason.as_str())).skip(keep.max(1)) {
         let _ = std::fs::remove_file(dir.join(old.name));
     }
 }
@@ -224,7 +268,7 @@ pub fn backup(src: &Path, dir: &Path, reason: &str, manual: bool, now: u64, keep
     })();
     if let Err(e) = written {
         let _ = std::fs::remove_file(&part);
-        return Err(format!("Não foi possível fazer o backup dos saves: {e}"));
+        return Err(tr!("Não foi possível fazer o backup dos saves: {error}", error = e));
     }
     prune(dir, keep);
     Ok(parse(&path.file_name().unwrap_or_default().to_string_lossy(), std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)))
@@ -232,13 +276,13 @@ pub fn backup(src: &Path, dir: &Path, reason: &str, manual: bool, now: u64, keep
 
 /// A backup is a non-empty zip whose every path stays inside the save folder.
 fn check_zip(path: &Path) -> Result<zip::ZipArchive<std::fs::File>, String> {
-    let mut archive = std::fs::File::open(path).ok().and_then(|f| zip::ZipArchive::new(f).ok()).ok_or("Esse arquivo não é um .zip válido.")?;
+    let mut archive = std::fs::File::open(path).ok().and_then(|f| zip::ZipArchive::new(f).ok()).ok_or_else(|| tr!("Esse arquivo não é um .zip válido."))?;
     if archive.is_empty() {
-        return Err("O .zip está vazio.".into());
+        return Err(tr!("O .zip está vazio."));
     }
     for i in 0..archive.len() {
         if archive.by_index(i).map_err(|e| e.to_string())?.enclosed_name().is_none() {
-            return Err("O .zip tem um caminho que sai da pasta de saves. Recusado.".into());
+            return Err(tr!("O .zip tem um caminho que sai da pasta de saves. Recusado."));
         }
     }
     Ok(archive)
@@ -308,7 +352,7 @@ pub fn import(file: &Path, dir: &Path, now: u64, keep: usize) -> Result<Backup, 
     let path = free_name(dir, now, "importado");
     std::fs::copy(file, &path).map_err(io)?;
     prune(dir, keep);
-    parse(&path.file_name().unwrap_or_default().to_string_lossy(), std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)).ok_or("Nome inválido.".into())
+    parse(&path.file_name().unwrap_or_default().to_string_lossy(), std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)).ok_or(tr!("Nome inválido."))
 }
 
 /// Only names this module writes: no path can come in from the screen.
@@ -433,6 +477,40 @@ mod tests {
         }
         let created: Vec<u64> = list(&backups).iter().map(|b| b.created).collect();
         assert_eq!(created, [105, 104, 103, 101], "automatic backups never push out the manual one");
+    }
+
+    #[test]
+    fn a_named_backup_never_rotates_and_the_zip_is_not_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path().join("7952987A");
+        std::fs::create_dir_all(&saves).unwrap();
+        std::fs::write(saves.join("slot0"), b"one").unwrap();
+        let backups = dir.path().join("b");
+        let first = backup(&saves, &backups, "jogar", false, 100, 1).unwrap().unwrap();
+        let before = std::fs::read(backups.join(&first.name)).unwrap();
+        assert!(set_label(&backups, &first.name, "a\tb").is_err());
+        assert!(set_label(&backups, &first.name, &"x".repeat(61)).is_err());
+        assert!(set_label(&backups, "..\\1-jogar.zip", "x").is_err());
+        assert!(set_label(&backups, "1-jogar.zip", "x").is_err(), "no such backup");
+        set_label(&backups, &first.name, " Antes da missão do banco ").unwrap();
+        assert_eq!(std::fs::read(backups.join(&first.name)).unwrap(), before);
+        assert_eq!(backup(&saves, &backups, "jogar", false, 101, 1).unwrap(), None, "the fingerprint still counts");
+        for t in 102..105 {
+            std::fs::write(saves.join("slot0"), t.to_string()).unwrap();
+            backup(&saves, &backups, "jogar", false, t, 1).unwrap().unwrap();
+        }
+        let got: Vec<(u64, Option<String>)> = list(&backups).into_iter().map(|b| (b.created, b.label)).collect();
+        assert_eq!(got, [(104, None), (100, Some("Antes da missão do banco".into()))]);
+        std::fs::write(backups.join(NAMES), b"{ broken").unwrap();
+        std::fs::write(saves.join("slot0"), b"more").unwrap();
+        backup(&saves, &backups, "jogar", false, 105, 1).unwrap().unwrap();
+        assert_eq!(list(&backups).len(), 3, "with the names unreadable nothing rotates");
+        assert!(set_label(&backups, &first.name, "y").is_err());
+        std::fs::remove_file(backups.join(NAMES)).unwrap();
+        set_label(&backups, &first.name, "y").unwrap();
+        set_label(&backups, &first.name, "").unwrap();
+        prune(&backups, 1);
+        assert_eq!(list(&backups).len(), 1, "without a name it rotates again");
     }
 
     #[test]

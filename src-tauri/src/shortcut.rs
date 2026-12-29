@@ -37,7 +37,7 @@ pub fn desktop() -> Result<PathBuf, String> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
     unsafe {
-        let found = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None).map_err(|e| format!("O Windows não disse onde fica a área de trabalho: {e}"))?;
+        let found = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None).map_err(|e| tr!("O Windows não disse onde fica a área de trabalho: {error}", error = e))?;
         let path = found.to_string();
         CoTaskMemFree(Some(found.0.cast()));
         path.map(PathBuf::from).map_err(|e| e.to_string())
@@ -83,7 +83,7 @@ pub fn create(dir: &Path, port_name: &str, target: &Path, id: &str) -> Result<Pa
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     let lnk = dir.join(file_name(port_name));
     if lnk.exists() && read_arguments(&lnk).as_deref() != Some(arguments(id).as_str()) {
-        return Err(format!("Já existe outro arquivo em {}. Renomeie ou apague e tente de novo.", lnk.display()));
+        return Err(tr!("Já existe outro arquivo em {path}. Renomeie ou apague e tente de novo.", path = lnk.display()));
     }
     with_com(|| unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
@@ -95,18 +95,18 @@ pub fn create(dir: &Path, port_name: &str, target: &Path, id: &str) -> Result<Pa
         }
         link.cast::<IPersistFile>()?.Save(&HSTRING::from(lnk.as_path()), true)
     })
-    .map_err(|e| format!("Não foi possível criar o atalho: {e}"))?;
+    .map_err(|e| tr!("Não foi possível criar o atalho: {error}", error = e))?;
     Ok(lnk)
 }
 
 #[cfg(not(windows))]
 pub fn desktop() -> Result<PathBuf, String> {
-    Err("Atalho só no Windows.".into())
+    Err(tr!("Atalho só no Windows."))
 }
 
 #[cfg(not(windows))]
 pub fn create(_: &Path, _: &str, _: &Path, _: &str) -> Result<PathBuf, String> {
-    Err("Atalho só no Windows.".into())
+    Err(tr!("Atalho só no Windows."))
 }
 
 #[cfg(test)]

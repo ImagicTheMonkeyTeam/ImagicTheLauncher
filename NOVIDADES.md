@@ -1,5 +1,21 @@
 # Novidades
 
+## v0.6.0 · 29/12/2026
+- NOVO: o launcher fala português, inglês e espanhol. Ele abre no idioma do Windows; dá para trocar em **Configurações**.
+- NOVO: a página do port agora tem abas: **Visão geral**, **Como roda**, **Mods**, **Saves**, **Ajustes** e **Sessões**.
+- NOVO: **Preparar agora**, em Ajustes, monta os shaders antes de jogar nos ports que permitem, com botão de parar. O launcher avisa quando pode precisar de novo.
+- NOVO: **Mudar teclas**, em Ajustes, em 16 ports: teclado, botões do mouse e sensibilidade, com aviso de tecla repetida e volta ao padrão.
+- NOVO: perfis de mods. Salve quais mods ficam ligados e troque num clique.
+- NOVO: dê nome aos backups de saves. Backup com nome não sai sozinho da lista. A aba Saves mostra o nome, a porcentagem e a data do último save.
+- NOVO: a última sessão mostra as piores quedas de FPS, o pior quadro e o pico de memória, comparados com a sessão e a versão anteriores.
+- NOVO: use o launcher com controle. Dá para desligar em Configurações.
+- NOVO: versão portátil, que roda de uma pasta sem instalar.
+- MELHOROU: o ranking marca os ports que saíram do ar, e o launcher não recomenda mais nenhum deles.
+- MELHOROU: o que impede de instalar ou jogar aparece no topo da página do port, com o botão para resolver.
+- MELHOROU: com atualização pendente, **Jogar** continua disponível ao lado de **Atualizar**. **Desinstalar** foi para a aba Ajustes.
+- MELHOROU: a aba Mods mostra os arquivos da pasta que não vieram do launcher, com liga e desliga sem apagar.
+- CORRIGIDO: instalar um mod do catálogo não grava mais por cima de um arquivo seu com o mesmo nome.
+
 ## v0.5.0 · 29/12/2026
 - NOVO: **Trazer de outro port**, em Saves: copia os saves de um port para outro. Os de agora ficam num backup antes.
 - NOVO: **Instalar 6M neste port**, na página do port: põe, atualiza ou tira o 6M. Ele ainda não foi testado em cada port; a página avisa.

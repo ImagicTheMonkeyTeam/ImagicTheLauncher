@@ -129,14 +129,14 @@ pub fn pick_asset<'a>(assets: &'a [Asset], variant: &Variant, tag: &str, prefix:
         return Ok(a);
     }
     if variant.required {
-        return Err(format!("A versão {tag} não tem o pacote para a sua placa."));
+        return Err(tr!("A versão {tag} não tem o pacote para a sua placa.", tag = tag));
     }
     let installer = |a: &Asset| ["setup", "install"].iter().any(|w| lower(a).contains(w));
     pool.iter()
         .find(|a| lower(a).ends_with(".zip"))
         .or_else(|| pool.iter().find(|a| lower(a).ends_with(".exe") && !installer(a)))
         .copied()
-        .ok_or_else(|| format!("Nenhum .zip ou .exe do port na versão {tag}."))
+        .ok_or_else(|| tr!("Nenhum .zip ou .exe do port na versão {tag}.", tag = tag))
 }
 
 fn hex64(t: &str) -> bool {

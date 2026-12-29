@@ -55,8 +55,8 @@ pub struct VersionItem {
 
 pub fn gone_reason(code: u16) -> String {
     match code {
-        451 => "Indisponível: o repositório foi bloqueado (DMCA).".into(),
-        _ => "Indisponível: o autor removeu o repositório.".into(),
+        451 => tr!("Indisponível: o repositório foi bloqueado (DMCA)."),
+        _ => tr!("Indisponível: o autor removeu o repositório."),
     }
 }
 
@@ -94,7 +94,7 @@ fn tag_url(gh: &GitHub, port: &Port, tag: &str) -> String {
 }
 
 fn owner_changed() -> Resolution {
-    Resolution::Unavailable { code: 409, reason: "Indisponível: o repositório mudou de dono. Aguardando conferência da nossa lista.".into() }
+    Resolution::Unavailable { code: 409, reason: tr!("Indisponível: o repositório mudou de dono. Aguardando conferência da nossa lista.") }
 }
 
 /// The repo under the port's name is not the one the manifest pinned by id (account deleted and the
@@ -120,7 +120,7 @@ fn parse(body: &[u8]) -> Vec<Release> {
 async fn status_gate(gh: &GitHub, port: &Port) -> Option<Resolution> {
     match port.state {
         State::Blocked => {
-            return Some(Resolution::Unavailable { code: 0, reason: "Indisponível: retirado do launcher.".into() })
+            return Some(Resolution::Unavailable { code: 0, reason: tr!("Indisponível: retirado do launcher.") })
         }
         State::NoRelease => return Some(Resolution::NoRelease),
         State::Ok => {}
@@ -129,7 +129,7 @@ async fn status_gate(gh: &GitHub, port: &Port) -> Option<Resolution> {
         RepoStatus::Gone { code } => Some(Resolution::Unavailable { code, reason: gone_reason(code) }),
         RepoStatus::Renamed { to } => Some(Resolution::Unavailable {
             code: 301,
-            reason: format!("O repositório mudou para {to}. Aguardando conferência da nossa lista."),
+            reason: tr!("O repositório mudou para {to}. Aguardando conferência da nossa lista.", to = to),
         }),
         _ => owner_gate(gh, port).await,
     }
@@ -280,7 +280,7 @@ async fn fixed_url(gh: &GitHub, port: &Port, vendor: Vendor, reset: Option<u64>)
 
 pub async fn resolve(gh: &GitHub, port: &Port, vendor: Vendor, want: Option<&str>) -> Resolution {
     if want.is_some_and(|t| !safe_tag(t)) {
-        return Resolution::NoAsset { message: "Versão inválida.".into() };
+        return Resolution::NoAsset { message: tr!("Versão inválida.") };
     }
     if let Some(gate) = status_gate(gh, port).await {
         return gate;
@@ -301,7 +301,7 @@ pub async fn resolve(gh: &GitHub, port: &Port, vendor: Vendor, want: Option<&str
                 Ok(release) if !release.draft => picked(gh, port, vendor, &release, stale).await,
                 _ => Resolution::NoRelease,
             },
-            Api::Gone(_) => Resolution::NoAsset { message: format!("A versão {tag} não existe mais na origem.") },
+            Api::Gone(_) => Resolution::NoAsset { message: tr!("A versão {tag} não existe mais na origem.", tag = tag) },
             Api::Unavailable { reset } => Resolution::Offline { rate_limited_until: reset },
         };
     }

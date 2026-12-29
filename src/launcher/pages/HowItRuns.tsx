@@ -12,16 +12,18 @@ import { boot, LAB_SITE } from '@/launcher/store';
 import type { Estimate, EstimatesView, LabStats, StatsView } from '@/launcher/types';
 import { call, reason, settled } from '@/lib/api';
 import { day, decimal, percent } from '@/lib/format';
+import { locale, Rich, t, tn } from '@/lib/i18n';
 
 const FEW = 20;
 
-const shortDay = (iso: string) => day(iso).slice(0, 5);
+const shortDay = (iso: string) =>
+    new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString(locale(), { day: '2-digit', month: '2-digit' });
 
 function ByCard(props: { stats: LabStats; mine: string | null }) {
     const max = () => Math.max(...props.stats.byCard.map((c) => c.median), 1);
     return (
         <>
-            <SectionTitle>FPS por placa</SectionTitle>
+            <SectionTitle>{t('FPS por placa')}</SectionTitle>
             <div class="flex flex-col gap-1.5">
                 <For each={props.stats.byCard}>
                     {(c) => (
@@ -32,20 +34,24 @@ function ByCard(props: { stats: LabStats; mine: string | null }) {
                             <span class="w-40 shrink-0 truncate font-semibold text-strong">
                                 {c.card}
                                 <Show when={c.card === props.mine}>
-                                    <span class="ml-2 text-xs font-medium text-flame">sua placa</span>
+                                    <span class="ml-2 text-xs font-medium text-flame">{t('sua placa')}</span>
                                 </Show>
                             </span>
                             <Meter value={c.median / max()} class="flex-1" />
                             <span class="w-16 text-right font-semibold text-strong tabular-nums">
                                 {decimal(c.median, 0)} FPS
                             </span>
-                            <span class="w-20 text-right text-xs text-soft tabular-nums">{c.n} relatos</span>
+                            <span class="w-20 text-right text-xs text-soft tabular-nums">
+                                {tn(c.n, '1 relato', '{n} relatos')}
+                            </span>
                         </div>
                     )}
                 </For>
             </div>
             <Show when={!props.mine && boot()?.system.gpu}>
-                {(gpu) => <Note>A sua placa ({gpu()}) não está entre as mais relatadas deste port.</Note>}
+                {(gpu) => (
+                    <Note>{t('A sua placa ({gpu}) não está entre as mais relatadas deste port.', { gpu: gpu() })}</Note>
+                )}
             </Show>
         </>
     );
@@ -62,7 +68,7 @@ function Vram(props: { stats: LabStats }) {
     };
     return (
         <>
-            <SectionTitle>Faltou memória de vídeo (VRAM)</SectionTitle>
+            <SectionTitle>{t('Faltou memória de vídeo (VRAM)')}</SectionTitle>
             <div class="flex flex-col gap-1.5">
                 <For each={props.stats.vram.filter((c) => c.reports >= 3)}>
                     {(c) => (
@@ -71,9 +77,9 @@ function Vram(props: { stats: LabStats }) {
                             classList={{ 'border-flame/60': c.gb === mine() }}
                         >
                             <span class="w-40 shrink-0 font-semibold text-strong">
-                                Placa de {decimal(c.gb, 0)} GB
+                                {t('Placa de {gb} GB', { gb: decimal(c.gb, 0) })}
                                 <Show when={c.gb === mine()}>
-                                    <span class="ml-2 text-xs font-medium text-flame">a sua</span>
+                                    <span class="ml-2 text-xs font-medium text-flame">{t('a sua')}</span>
                                 </Show>
                             </span>
                             <Meter value={c.out / c.reports} class="flex-1" />
@@ -81,15 +87,17 @@ function Vram(props: { stats: LabStats }) {
                                 {percent(c.out / c.reports)}
                             </span>
                             <span class="w-20 text-right text-xs text-soft tabular-nums">
-                                {c.out} de {c.reports}
+                                {t('{n} de {total}', { n: c.out, total: c.reports })}
                             </span>
                         </div>
                     )}
                 </For>
             </div>
             <Note>
-                Quantos relatos de cada tamanho de placa ficaram sem VRAM. No total, {props.stats.vramOut} de{' '}
-                {props.stats.vramAnswered}.
+                {t('Quantos relatos de cada tamanho de placa ficaram sem VRAM. No total, {out} de {total}.', {
+                    out: props.stats.vramOut,
+                    total: props.stats.vramAnswered
+                })}
             </Note>
         </>
     );
@@ -99,18 +107,21 @@ function Daily(props: { stats: LabStats }) {
     const max = () => Math.max(...props.stats.daily.map((d) => d.median), 1);
     return (
         <Show when={props.stats.daily.length > 1}>
-            <SectionTitle>FPS por dia</SectionTitle>
+            <SectionTitle>{t('FPS por dia')}</SectionTitle>
             <div class="flex flex-col gap-2 rounded-card p-5 panel">
                 <div class="flex items-baseline justify-between text-xs text-soft tabular-nums">
-                    <span>mediana de cada dia</span>
-                    <span>máx. {decimal(max(), 0)} FPS</span>
+                    <span>{t('mediana de cada dia')}</span>
+                    <span>{t('máx. {fps} FPS', { fps: decimal(max(), 0) })}</span>
                 </div>
                 <div class="flex h-32 items-end gap-1 border-b border-line">
                     <For each={props.stats.daily}>
                         {(d) => (
                             <div
                                 class="group relative flex h-full flex-1 items-end justify-center"
-                                title={`${day(d.day)}: ${decimal(d.median)} FPS (${d.n} relatos)`}
+                                title={tn(d.n, '{date}: {fps} FPS (1 relato)', '{date}: {fps} FPS ({n} relatos)', {
+                                    date: day(d.day),
+                                    fps: decimal(d.median)
+                                })}
                             >
                                 <div
                                     class="w-3/5 max-w-6 rounded-t-tag bg-soft transition-colors group-hover:bg-flame"
@@ -128,7 +139,7 @@ function Daily(props: { stats: LabStats }) {
                     <span>{shortDay(props.stats.daily[props.stats.daily.length - 1].day)}</span>
                 </div>
             </div>
-            <Note>Passe o mouse numa barra para ver o FPS e os relatos do dia.</Note>
+            <Note>{t('Passe o mouse numa barra para ver o FPS e os relatos do dia.')}</Note>
         </Show>
     );
 }
@@ -143,16 +154,20 @@ export function HowItRuns(props: { id: string }) {
         <div class="flex flex-col gap-5">
             <Switch>
                 <Match when={view.state === 'errored'}>
-                    <Placeholder icon={alert} title="Não foi possível carregar os relatos" text={reason(view.error)} />
+                    <Placeholder
+                        icon={alert}
+                        title={t('Não foi possível carregar os relatos')}
+                        text={reason(view.error)}
+                    />
                 </Match>
                 <Match when={!settled(view) && view.state !== 'ready'}>
-                    <Placeholder icon={hourglass} title="Carregando os relatos do PortWatch…" />
+                    <Placeholder icon={hourglass} title={t('Carregando os relatos do PortWatch…')} />
                 </Match>
                 <Match when={!settled(view)?.stats}>
                     <Placeholder
                         icon={search}
-                        title="Ainda não há relatos deste port"
-                        text="O PortWatch só mostra estes números quando o port está em teste."
+                        title={t('Ainda não há relatos deste port')}
+                        text={t('O PortWatch só mostra estes números quando o port está em teste.')}
                     />
                 </Match>
                 <Match when={settled(view)?.stats}>
@@ -160,13 +175,15 @@ export function HowItRuns(props: { id: string }) {
                         <>
                             <Show when={stats().fpsN < FEW}>
                                 <div class="flex items-center gap-3 rounded-card p-4 text-sm panel">
-                                    <b class="text-strong">Poucos relatos ({stats().fpsN}).</b>
-                                    <span class="text-soft">Os números ainda mudam muito a cada relato novo.</span>
+                                    <b class="text-strong">{t('Poucos relatos ({n}).', { n: stats().fpsN })}</b>
+                                    <span class="text-soft">
+                                        {t('Os números ainda mudam muito a cada relato novo.')}
+                                    </span>
                                 </div>
                             </Show>
                             <dl class="grid shrink-0 grid-cols-4 gap-3">
                                 <Metric
-                                    label="FPS mediano"
+                                    label={t('FPS mediano')}
                                     value={decimal(stats().fpsMedian, 0)}
                                     suffix={
                                         stats().fpsP25 != null
@@ -174,12 +191,12 @@ export function HowItRuns(props: { id: string }) {
                                             : undefined
                                     }
                                 />
-                                <Metric label="Relatos" value={stats().reports.toLocaleString('pt-BR')} />
+                                <Metric label={t('Relatos')} value={stats().reports.toLocaleString(locale())} />
                                 <Metric
-                                    label="Sessões sem queda"
+                                    label={t('Sessões sem queda')}
                                     value={stats().sessions ? percent(stats().crashFree / stats().sessions) : '—'}
                                 />
-                                <Metric label="Quedas por hora" value={decimal(stats().crashesPerHour, 2)} />
+                                <Metric label={t('Quedas por hora')} value={decimal(stats().crashesPerHour, 2)} />
                             </dl>
                             <Show when={stats().byCard.length}>
                                 <ByCard stats={stats()} mine={settled(view)?.mine ?? null} />
@@ -194,8 +211,11 @@ export function HowItRuns(props: { id: string }) {
             </Switch>
             <footer class="flex items-center gap-3 text-xs text-soft">
                 <span class="flex-1">
-                    Relatos dos testers do PortWatch
-                    {settled(view)?.stats ? ` nos últimos ${settled(view)?.stats?.days} dias` : ''}, sem nomes.
+                    {settled(view)?.stats
+                        ? t('Relatos dos testers do PortWatch nos últimos {days} dias, sem nomes.', {
+                              days: settled(view)?.stats?.days ?? 0
+                          })
+                        : t('Relatos dos testers do PortWatch, sem nomes.')}
                 </span>
                 <LabCredit href={`${LAB_SITE}#${props.id}`} />
             </footer>
@@ -204,7 +224,12 @@ export function HowItRuns(props: { id: string }) {
 }
 
 export const estimateTitle = (e: Estimate) =>
-    `Estimativa: mediana de ${e.reports} relatos de ${e.basis}. 80% deles ficaram entre ${decimal(e.low, 0)} e ${decimal(e.high, 0)} FPS.`;
+    t('Estimativa: mediana de {n} relatos de {basis}. 80% deles ficaram entre {low} e {high} FPS.', {
+        n: e.reports,
+        basis: e.basis,
+        low: decimal(e.low, 0),
+        high: decimal(e.high, 0)
+    });
 
 export function EstimateCard(props: { id: string }) {
     const [view] = createResource(() => call<EstimatesView | null>('lab_estimates'));
@@ -216,16 +241,16 @@ export function EstimateCard(props: { id: string }) {
 
     return (
         <Show when={view.state !== 'ready' || settled(view)}>
-            <SectionTitle>Quanto vou rodar?</SectionTitle>
+            <SectionTitle>{t('Quanto vou rodar?')}</SectionTitle>
             <Switch>
                 <Match when={view.state === 'errored'}>
-                    <Note>Estimativa indisponível. {reason(view.error)}</Note>
+                    <Note>{t('Estimativa indisponível. {error}', { error: reason(view.error) })}</Note>
                 </Match>
                 <Match when={!settled(view)}>
-                    <Note>Calculando a estimativa para o seu PC…</Note>
+                    <Note>{t('Calculando a estimativa para o seu PC…')}</Note>
                 </Match>
                 <Match when={!estimate()}>
-                    <Note>Ainda não há relatos suficientes de PCs parecidos com o seu para estimar.</Note>
+                    <Note>{t('Ainda não há relatos suficientes de PCs parecidos com o seu para estimar.')}</Note>
                 </Match>
                 <Match when={estimate()}>
                     {(e) => (
@@ -236,19 +261,33 @@ export function EstimateCard(props: { id: string }) {
                             </div>
                             <div class="flex min-w-0 flex-1 flex-col gap-1 text-sm">
                                 <span>
-                                    Faixa provável:{' '}
-                                    <b class="text-strong tabular-nums">
-                                        {decimal(e().low, 0)} a {decimal(e().high, 0)} FPS
-                                    </b>
+                                    <Rich
+                                        text="Faixa provável: {range}"
+                                        parts={{
+                                            range: () => (
+                                                <b class="text-strong tabular-nums">
+                                                    {t('{low} a {high} FPS', {
+                                                        low: decimal(e().low, 0),
+                                                        high: decimal(e().high, 0)
+                                                    })}
+                                                </b>
+                                            )
+                                        }}
+                                    />
                                 </span>
                                 <span class="text-soft">
-                                    Estimativa, não garantia: mediana de {e().reports} relatos de {e().basis}.
+                                    {t('Estimativa, não garantia: mediana de {n} relatos de {basis}.', {
+                                        n: e().reports,
+                                        basis: e().basis
+                                    })}
                                     <Show when={e().vramOut > 0}>
-                                        {` ${e().vramOut} de ${e().vramOf} desses PCs ficaram sem VRAM.`}
+                                        {` ${t('{n} de {total} desses PCs ficaram sem VRAM.', { n: e().vramOut, total: e().vramOf })}`}
                                     </Show>
                                 </span>
                                 <Show when={compared()}>
-                                    <span class="truncate text-xs text-soft">Seu PC: {compared()}</span>
+                                    <span class="truncate text-xs text-soft">
+                                        {t('Seu PC: {parts}', { parts: compared() })}
+                                    </span>
                                 </Show>
                             </div>
                             <LabCredit href={`${LAB_SITE}fps/`} />

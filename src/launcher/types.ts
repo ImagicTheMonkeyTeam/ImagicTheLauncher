@@ -1,3 +1,5 @@
+import type { Lang } from '@/lib/i18n';
+
 export type Vendor = 'nvidia' | 'amd' | 'intel' | 'unknown';
 
 export interface VendorStat {
@@ -32,6 +34,7 @@ export interface Row {
     /** Why it is out of "Para o meu PC", or why it only just fits. */
     fitNote: string | null;
     installable: boolean;
+    down: boolean;
     installed: string | null;
 }
 
@@ -65,10 +68,12 @@ export interface Settings {
     lastSeenVersion: string | null;
     readNews: string[];
     discord: boolean | null;
+    language: Lang | null;
     backupKeep: number | null;
     wizardDone: boolean;
     options: Record<string, Record<string, string>>;
     autoUpdate: boolean | null;
+    gamepad: boolean | null;
     following: string[];
     seenTags: Record<string, string>;
     updateNotes: Record<string, { tag: string; notes: string }>;
@@ -124,6 +129,13 @@ export interface Section {
     items: Change[];
 }
 
+export interface StorageView {
+    portable: boolean;
+    dir: string;
+    warning: string | null;
+    releases: string;
+}
+
 export interface Boot {
     version: string;
     settings: Settings;
@@ -134,6 +146,7 @@ export interface Boot {
     playing: string | null;
     discordReady: boolean;
     game: GameCopy | null;
+    language: Lang;
 }
 
 export interface GameCopy {
@@ -469,6 +482,7 @@ export interface SaveBackup {
     created: number;
     reason: string;
     size: number;
+    label: string | null;
 }
 
 export interface SavesView {
@@ -545,11 +559,30 @@ export interface PortModsView {
     files: number;
     parked: boolean;
     mods: PortMod[];
+    others: ForeignFile[];
+    profiles: ModProfile[];
+    active: string | null;
+    altered: boolean;
+}
+
+export interface ForeignFile {
+    name: string;
+    size: number;
+    off: boolean;
+}
+
+export interface ModProfile {
+    name: string;
+    on: number;
+    missing: string[];
+    fresh: string[];
 }
 
 export interface SessionFps {
     avg: number;
     low1: number | null;
+    low5?: number | null;
+    worstMs?: number | null;
     samples: number;
 }
 
@@ -563,7 +596,26 @@ export interface Session {
     crashed: boolean;
     fps: SessionFps | null;
     noMods: boolean;
+    vramMb?: number | null;
+    ramMb?: number | null;
 }
+
+export interface ShaderView {
+    canPrepare: boolean;
+    duration: string;
+    fromSessions: boolean;
+    last: { at: number; stale: boolean } | null;
+    cache: { path: string; size: number; shared: string[] } | null;
+}
+
+export interface ShaderProgress {
+    done: number;
+    total: number;
+    step: 'shaders' | 'pipelines' | null;
+    secondsLeft: number | null;
+}
+
+export type ShaderOutcome = { kind: 'done' } | { kind: 'stopped' } | { kind: 'failed'; message: string };
 
 export interface SessionHistory {
     seconds: number;
@@ -605,3 +657,30 @@ export interface Released {
     name: string;
     tag: string;
 }
+
+export interface KeyRow {
+    id: string;
+    label: string;
+    group: string;
+    keys: string[];
+    default: string[];
+}
+
+export interface KeysView {
+    path: string;
+    exists: boolean;
+    problem: string | null;
+    note: string;
+    mouse: number[];
+    rows: KeyRow[];
+    sensitivity: { name: string; default: number; min: number; max: number } | null;
+    sensitivityValue: number | null;
+    invert: boolean | null;
+    shared: string[];
+}
+
+export type KeyChange =
+    | { type: 'bind'; action: string; vk: number }
+    | { type: 'clear' | 'default'; action: string }
+    | { type: 'sensitivity'; value: number }
+    | { type: 'invert'; value: boolean };

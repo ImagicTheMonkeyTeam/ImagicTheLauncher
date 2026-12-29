@@ -17,13 +17,14 @@ import { following, setUnread } from '@/launcher/store';
 import type { NewsItem, NewsView, Section, Story } from '@/launcher/types';
 import { call, open, reason, settled } from '@/lib/api';
 import { day } from '@/lib/format';
+import { t } from '@/lib/i18n';
 
 const CATEGORY: Record<string, string> = {
-    Takedown: 'Derrubada',
-    Leak: 'Vazamento',
-    Safety: 'Segurança',
-    Security: 'Segurança',
-    Legal: 'Jurídico'
+    Takedown: /* t */ 'Derrubada',
+    Leak: /* t */ 'Vazamento',
+    Safety: /* t */ 'Segurança',
+    Security: /* t */ 'Segurança',
+    Legal: /* t */ 'Jurídico'
 };
 
 type Entry = { date: string; ours?: NewsItem; portwatch?: Story };
@@ -47,8 +48,8 @@ function Article(props: { entry: Entry; unread: boolean }) {
                     {title()}
                 </h2>
                 <Show when={props.entry.ours?.port && following().includes(props.entry.ours.port)}>
-                    <Tag tone="accent" title="Notícia de um port que você segue.">
-                        Você segue
+                    <Tag tone="accent" title={t('Notícia de um port que você segue.')}>
+                        {t('Você segue')}
                     </Tag>
                 </Show>
                 <span class="shrink-0 text-xs text-soft">{day(props.entry.date)}</span>
@@ -58,13 +59,15 @@ function Article(props: { entry: Entry; unread: boolean }) {
             <div class="flex items-center gap-3">
                 <Show
                     when={props.entry.portwatch}
-                    fallback={<span class="text-xs text-soft">Fonte: ImagicTheLauncher</span>}
+                    fallback={<span class="text-xs text-soft">{t('Fonte: ImagicTheLauncher')}</span>}
                 >
                     {(story) => (
                         <>
-                            <span class="text-xs text-soft">Fonte: PortWatch, em inglês</span>
+                            <span class="text-xs text-soft">{t('Fonte: PortWatch, em inglês')}</span>
                             <Show when={story().category}>
-                                <Tag tone="plain">{CATEGORY[story().category] ?? story().category}</Tag>
+                                <Tag tone="plain">
+                                    {CATEGORY[story().category] ? t(CATEGORY[story().category]) : story().category}
+                                </Tag>
                             </Show>
                         </>
                     )}
@@ -73,7 +76,7 @@ function Article(props: { entry: Entry; unread: boolean }) {
                 <Show when={link()}>
                     {(url) => (
                         <Button kind="outline" onClick={() => open(url())}>
-                            {props.entry.portwatch ? 'Ler no PortWatch' : 'Abrir link'}
+                            {props.entry.portwatch ? t('Ler no PortWatch') : t('Abrir link')}
                         </Button>
                     )}
                 </Show>
@@ -97,22 +100,22 @@ export function News() {
 
     return (
         <section class="flex min-h-0 flex-1 animate-appear flex-col gap-5">
-            <PageHeader icon={message} title="Novidades" subtitle="Notícias dos ports e do launcher" />
+            <PageHeader icon={message} title={t('Novidades')} subtitle={t('Notícias dos ports e do launcher')} />
             <Switch>
                 <Match when={view.state === 'errored'}>
                     <div class="flex flex-1 flex-col items-center justify-center">
                         <Placeholder
                             icon={alert}
-                            title="Não foi possível carregar as novidades"
+                            title={t('Não foi possível carregar as novidades')}
                             text={reason(view.error)}
                         />
                         <Button kind="outline" onClick={() => refetch()}>
-                            Tentar de novo
+                            {t('Tentar de novo')}
                         </Button>
                     </div>
                 </Match>
                 <Match when={!settled(view)}>
-                    <Placeholder class="flex-1" icon={hourglass} title="Carregando novidades…" />
+                    <Placeholder class="flex-1" icon={hourglass} title={t('Carregando novidades…')} />
                 </Match>
                 <Match when={settled(view)}>
                     {(v) => {
@@ -121,14 +124,20 @@ export function News() {
                             <div class="-mx-2 -mt-2 flex min-h-0 flex-1 gap-6 overflow-y-auto px-2 pt-2 pb-6">
                                 <div class="flex min-w-0 flex-1 flex-col gap-4">
                                     <Show when={v().stale}>
-                                        <Note>Sem conexão: mostrando as novidades guardadas.</Note>
+                                        <Note>{t('Sem conexão: mostrando as novidades guardadas.')}</Note>
                                     </Show>
                                     <Show when={v().portwatchError}>
-                                        {(e) => <Note>Notícias do PortWatch indisponíveis. {e()}</Note>}
+                                        {(e) => (
+                                            <Note>
+                                                {t('Notícias do PortWatch indisponíveis. {error}', { error: e() })}
+                                            </Note>
+                                        )}
                                     </Show>
                                     <Show
                                         when={merged(v()).length}
-                                        fallback={<Placeholder icon={message} title="Nenhuma notícia por enquanto" />}
+                                        fallback={
+                                            <Placeholder icon={message} title={t('Nenhuma notícia por enquanto')} />
+                                        }
                                     >
                                         <For each={merged(v())}>
                                             {(entry) => (
@@ -141,22 +150,22 @@ export function News() {
                                     <div class="flex flex-col gap-2 rounded-card bg-bad/10 p-5 border border-bad/35">
                                         <div class="flex items-center gap-2 heading">
                                             <Glyph svg={shield} class="size-5 text-bad" />
-                                            Cuidado com downloads falsos
+                                            {t('Cuidado com downloads falsos')}
                                         </div>
                                         <p class="text-sm text-soft">
-                                            Baixe só pelo launcher ou pela página oficial do autor.
+                                            {t('Baixe só pelo launcher ou pela página oficial do autor.')}
                                         </p>
                                     </div>
                                     <Show when={v().news.next.length}>
                                         <div class="flex flex-col gap-3 rounded-card p-5 panel">
-                                            <SectionTitle icon={rocket}>O que vem</SectionTitle>
+                                            <SectionTitle icon={rocket}>{t('O que vem')}</SectionTitle>
                                             <ul class="flex flex-col gap-2 text-sm text-soft">
                                                 <For each={v().news.next}>{(n) => <li>{n}</li>}</For>
                                             </ul>
                                         </div>
                                     </Show>
                                     <div class="flex flex-col gap-3 rounded-card p-5 panel">
-                                        <SectionTitle>O que mudou no launcher</SectionTitle>
+                                        <SectionTitle>{t('O que mudou no launcher')}</SectionTitle>
                                         <SectionList sections={settled(log) ?? []} />
                                     </div>
                                 </aside>

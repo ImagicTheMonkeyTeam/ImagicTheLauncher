@@ -32,13 +32,16 @@ import toolbox from '@/icons/toolbox.svg?raw';
 import { Markdown } from '@/launcher/Markdown';
 import { Adopt } from '@/launcher/pages/Adopt';
 import { EstimateCard, HowItRuns } from '@/launcher/pages/HowItRuns';
+import { Keys } from '@/launcher/pages/Keys';
 import { LaunchOptions } from '@/launcher/pages/Options';
 import { PortMods } from '@/launcher/pages/PortMods';
 import { BURST, features, fpsRange, HELD, scoreText, worksText } from '@/launcher/pages/Ranking';
 import { Saves } from '@/launcher/pages/Saves';
 import { LastExit, PortLog, Sessions } from '@/launcher/pages/Session';
+import { Shaders } from '@/launcher/pages/Shaders';
 import { Shortcut } from '@/launcher/pages/Shortcut';
 import { SixmPort } from '@/launcher/pages/SixmPort';
+import { Uninstall } from '@/launcher/pages/Uninstall';
 import {
     boot,
     busy,
@@ -54,6 +57,7 @@ import {
     launching,
     launchPort,
     markNotesSeen,
+    PHASE,
     playing,
     progress,
     pushBanner,
@@ -65,6 +69,7 @@ import {
     setExeChanged,
     setNotesOpen,
     setPage,
+    shownTag,
     stopPort,
     toggleFollow,
     UNKNOWN_TAG,
@@ -83,6 +88,7 @@ import type {
 } from '@/launcher/types';
 import { call, open, reason, settled } from '@/lib/api';
 import { day, decimal, megabytes, percent } from '@/lib/format';
+import { locale, t, tn } from '@/lib/i18n';
 
 const RUNTIMES: Record<string, string> = {
     agility: 'D3D12 Agility SDK',
@@ -92,10 +98,11 @@ const RUNTIMES: Record<string, string> = {
     sdl3: 'SDL3'
 };
 
-const takedownText = (t: NonNullable<Card['takedown']>) => {
-    const when = t.date ? ` em ${day(t.date)}` : '';
-    if (t.dmca) return `Derrubado por DMCA${when}`;
-    return t.code === 404 ? `Repositório removido${when}` : `Fora do ar${when}`;
+const takedownText = (down: NonNullable<Card['takedown']>) => {
+    const date = down.date ? day(down.date) : null;
+    if (down.dmca) return date ? t('Derrubado por DMCA em {date}', { date }) : t('Derrubado por DMCA');
+    if (down.code === 404) return date ? t('Repositório removido em {date}', { date }) : t('Repositório removido');
+    return date ? t('Fora do ar em {date}', { date }) : t('Fora do ar');
 };
 
 function PortWatchCard(props: { view: CardView | undefined; error: unknown; loading: boolean }) {
@@ -107,46 +114,51 @@ function PortWatchCard(props: { view: CardView | undefined; error: unknown; load
                         {(url) => (
                             <Button
                                 kind="outline"
-                                title="Abre a página de relato do PortWatch Lab com este port já escolhido. Você preenche e envia por lá, com a sua conta."
+                                title={t(
+                                    'Abre a página de relato do PortWatch Lab com este port já escolhido. Você preenche e envia por lá, com a sua conta.'
+                                )}
                                 onClick={() => open(url())}
                             >
-                                Relatar no PortWatch
+                                {t('Relatar no PortWatch')}
                             </Button>
                         )}
                     </Show>
                 }
             >
-                Ficha do PortWatch
+                {t('Ficha do PortWatch')}
             </SectionTitle>
             <Switch>
                 <Match when={props.error}>
-                    <Note>Ficha indisponível. {reason(props.error)}</Note>
+                    <Note>{t('Ficha indisponível. {error}', { error: reason(props.error) })}</Note>
                 </Match>
                 <Match when={props.loading}>
-                    <Note>Carregando a ficha do PortWatch…</Note>
+                    <Note>{t('Carregando a ficha do PortWatch…')}</Note>
                 </Match>
                 <Match when={!props.view?.card}>
-                    <Note>O PortWatch não tem ficha deste port.</Note>
+                    <Note>{t('O PortWatch não tem ficha deste port.')}</Note>
                 </Match>
                 <Match when={props.view?.card}>
                     {(card) => (
                         <div class="flex flex-col gap-4 rounded-card p-5 panel">
                             <Show when={card().takedown}>
-                                {(t) => (
+                                {(down) => (
                                     <div class="flex items-center gap-3 rounded-field bg-bad/10 px-4 py-3 text-sm border border-bad/35">
                                         <Glyph svg={lock} class="size-5 shrink-0 text-bad" />
                                         <span class="flex-1">
-                                            <b class="text-bad">{takedownText(t())}</b>
-                                            <Show when={t().lastScore}>
+                                            <b class="text-bad">{takedownText(down())}</b>
+                                            <Show when={down().lastScore}>
                                                 {(score) => (
-                                                    <span class="text-soft"> · última nota {decimal(score())}</span>
+                                                    <span class="text-soft">
+                                                        {' '}
+                                                        · {t('última nota {score}', { score: decimal(score()) })}
+                                                    </span>
                                                 )}
                                             </Show>
                                         </span>
-                                        <Show when={t().url}>
+                                        <Show when={down().url}>
                                             {(url) => (
                                                 <Button kind="outline" onClick={() => open(url())}>
-                                                    Ver aviso
+                                                    {t('Ver aviso')}
                                                 </Button>
                                             )}
                                         </Show>
@@ -159,7 +171,7 @@ function PortWatchCard(props: { view: CardView | undefined; error: unknown; load
                             <Show when={card().highlights.length || card().blockers.length}>
                                 <div class="grid grid-cols-2 gap-4 text-sm">
                                     <ul class="flex flex-col gap-2">
-                                        <span class="text-caption font-medium text-soft">Destaques</span>
+                                        <span class="text-caption font-medium text-soft">{t('Destaques')}</span>
                                         <For each={card().highlights}>
                                             {(h) => (
                                                 <li class="flex gap-2">
@@ -170,7 +182,7 @@ function PortWatchCard(props: { view: CardView | undefined; error: unknown; load
                                         </For>
                                     </ul>
                                     <ul class="flex flex-col gap-2">
-                                        <span class="text-caption font-medium text-soft">Bloqueios</span>
+                                        <span class="text-caption font-medium text-soft">{t('Bloqueios')}</span>
                                         <For each={card().blockers}>
                                             {(b) => (
                                                 <li class="flex gap-2">
@@ -184,19 +196,20 @@ function PortWatchCard(props: { view: CardView | undefined; error: unknown; load
                             </Show>
                             <FactList
                                 items={[
-                                    { label: 'Placa suportada', value: card().gpu.join(' / ') || '—' },
-                                    { label: 'Nasceu de', value: card().basedOn.join(', ') || '—' }
+                                    { label: t('Placa suportada'), value: card().gpu.join(' / ') || '—' },
+                                    { label: t('Baseado em'), value: card().basedOn.join(', ') || '—' }
                                 ]}
                             />
                             <div class="flex items-center gap-3 text-xs text-soft">
                                 <span class="flex-1">
-                                    Texto do PortWatch, em inglês
-                                    {props.view?.stale ? ' · guardado, sem conexão' : ''}.
+                                    {props.view?.stale
+                                        ? t('Texto do PortWatch, em inglês · guardado, sem conexão.')
+                                        : t('Texto do PortWatch, em inglês.')}
                                 </span>
                                 <Show when={card().proof}>
                                     {(proof) => (
                                         <Button kind="outline" onClick={() => open(proof().url)}>
-                                            Ver prova
+                                            {t('Ver prova')}
                                         </Button>
                                     )}
                                 </Show>
@@ -212,7 +225,7 @@ function PortWatchCard(props: { view: CardView | undefined; error: unknown; load
 function Works(props: { row: Row }) {
     return (
         <Show when={features(props.row).length}>
-            <SectionTitle>O que funciona</SectionTitle>
+            <SectionTitle>{t('O que funciona')}</SectionTitle>
             <div class="grid grid-cols-2 gap-x-6 gap-y-2.5 rounded-card p-5 text-sm panel">
                 <For each={features(props.row)}>
                     {(f) => (
@@ -227,35 +240,35 @@ function Works(props: { row: Row }) {
                 </For>
             </div>
             <Note>
-                Nota média dos testers por item.
-                {fpsRange(props.row) ? ` Faixa de FPS relatada: ${fpsRange(props.row)}.` : ''}
-                {props.row.withEvidence ? ` ${props.row.withEvidence} relatos com print ou log.` : ''}
+                {t('Nota média dos testers por item.')}
+                {fpsRange(props.row)
+                    ? ` ${t('Faixa de FPS relatada: {range}.', { range: fpsRange(props.row) ?? '' })}`
+                    : ''}
+                {props.row.withEvidence
+                    ? ` ${tn(props.row.withEvidence, '1 relato com print ou log.', '{n} relatos com print ou log.')}`
+                    : ''}
             </Note>
         </Show>
     );
 }
-
-const PHASE = {
-    baixando: 'Baixando',
-    conferindo: 'Conferindo',
-    instalando: 'Instalando',
-    copiando: 'Copiando',
-    removendo: 'Desinstalando',
-    pronto: 'Pronto'
-};
 
 const message = (r: Resolution) => {
     switch (r.kind) {
         case 'unavailable':
             return r.reason;
         case 'noRelease':
-            return 'Ainda não tem versão publicada.';
+            return t('Ainda não tem versão publicada.');
         case 'noAsset':
             return r.message;
         case 'offline':
             return r.rateLimitedUntil
-                ? `Limite de consultas do GitHub atingido. Tente de novo às ${new Date(r.rateLimitedUntil * 1000).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}.`
-                : 'Sem conexão com o GitHub.';
+                ? t('Limite de consultas do GitHub atingido. Tente de novo às {time}.', {
+                      time: new Date(r.rateLimitedUntil * 1000).toLocaleTimeString(locale(), {
+                          hour: '2-digit',
+                          minute: '2-digit'
+                      })
+                  })
+                : t('Sem conexão com o GitHub.');
         default:
             return '';
     }
@@ -273,23 +286,27 @@ function Versions(props: { view: PortView; onClose: () => void; onChoose: (tag: 
 
     return (
         <Modal
-            title="Versões"
+            title={t('Versões')}
             onClose={props.onClose}
             actions={
                 <Button kind="outline" onClick={props.onClose}>
-                    Fechar
+                    {t('Fechar')}
                 </Button>
             }
         >
             <Switch>
                 <Match when={list.state === 'errored'}>
-                    <Placeholder icon={alert} title="Não foi possível listar as versões" text={reason(list.error)} />
+                    <Placeholder
+                        icon={alert}
+                        title={t('Não foi possível listar as versões')}
+                        text={reason(list.error)}
+                    />
                 </Match>
                 <Match when={!settled(list)}>
-                    <Placeholder icon={hourglass} title="Carregando versões…" />
+                    <Placeholder icon={hourglass} title={t('Carregando versões…')} />
                 </Match>
                 <Match when={settled(list)?.length === 0}>
-                    <Placeholder icon={alert} title="Nenhuma versão publicada" />
+                    <Placeholder icon={alert} title={t('Nenhuma versão publicada')} />
                 </Match>
                 <Match when={settled(list)}>
                     {(items) => (
@@ -304,10 +321,10 @@ function Versions(props: { view: PortView; onClose: () => void; onChoose: (tag: 
                                     >
                                         <span class="flex-1 truncate font-semibold text-strong">{item.tag}</span>
                                         <Show when={item.test}>
-                                            <Tag tone="plain">Teste</Tag>
+                                            <Tag tone="plain">{t('Teste')}</Tag>
                                         </Show>
                                         <Show when={props.view.install?.tag === item.tag}>
-                                            <Tag tone="ok">Instalada</Tag>
+                                            <Tag tone="ok">{t('Instalada')}</Tag>
                                         </Show>
                                         <span class="text-xs text-soft">{day(item.published)}</span>
                                     </button>
@@ -346,6 +363,8 @@ export function PortPage(props: { id: string }) {
             .filter((i) => i.blocking)
             .map((i) => i.text)
             .join(' ') || null;
+    // O que impede já aparece no aviso do topo.
+    const hints = () => (issues() ?? []).filter((i) => !i.blocking);
     // Back online: the version is read again by itself.
     const online = () => {
         refetch();
@@ -354,11 +373,15 @@ export function PortPage(props: { id: string }) {
     window.addEventListener('online', online);
     onCleanup(() => window.removeEventListener('online', online));
     const [versions, setVersions] = createSignal(false);
-    const [tab, setTab] = createSignal<'info' | 'runs'>('info');
+    const [tab, setTab] = createSignal<'info' | 'runs' | 'mods' | 'saves' | 'tune' | 'sessions'>('info');
+    // Mods, saves, ajustes e sessões só existem com o port instalado.
+    const own = () => settled(view)?.installedPresent;
+    createEffect(() => {
+        if (!own() && tab() !== 'runs') setTab('info');
+    });
     // Atualizado ou desinstalado por fora (atualização automática, aviso): a página lê a versão de novo.
     const installedTag = createMemo(() => installsHere()[props.id]?.tag);
     createEffect(on(installedTag, () => refetch(), { defer: true }));
-    const installing = () => progress()[props.id];
     // Installed in the game folder in use: installs of another folder do not open from here.
     const installed = () => !!installsHere()[props.id];
     const run = async (tag: string | null = null) => {
@@ -385,10 +408,10 @@ export function PortPage(props: { id: string }) {
             <Show when={row()}>
                 {(r) => (
                     <dl class="grid shrink-0 grid-cols-4 gap-3">
-                        <Metric label="Nota" value={scoreText(r())} />
-                        <Metric label="FPS na sua placa" value={decimal(r().fpsMine)} />
-                        <Metric label="Funciona" value={worksText(r())} />
-                        <Metric label="Quedas por hora" value={decimal(r().crashesPerHour, 2)} />
+                        <Metric label={t('Nota')} value={scoreText(r())} />
+                        <Metric label={t('FPS na sua placa')} value={decimal(r().fpsMine)} />
+                        <Metric label={t('Funciona')} value={worksText(r())} />
+                        <Metric label={t('Quedas por hora')} value={decimal(r().crashesPerHour, 2)} />
                     </dl>
                 )}
             </Show>
@@ -410,7 +433,7 @@ export function PortPage(props: { id: string }) {
                 <Masthead class="-mx-gutter px-gutter [--line-from:-15rem]">
                     <button
                         type="button"
-                        aria-label="Voltar"
+                        aria-label={t('Voltar')}
                         class="grid size-10 place-items-center rounded-field panel pressable"
                         onClick={() => setPage({ name: 'ranking' })}
                     >
@@ -422,18 +445,21 @@ export function PortPage(props: { id: string }) {
                         </h1>
                         <div class="flex min-w-0 items-center gap-2">
                             <Show when={settled(card)?.card?.takedown?.dmca}>
-                                <Tag tone="bad" title="O repositório foi derrubado por um aviso de DMCA no GitHub.">
-                                    Derrubado por DMCA
+                                <Tag
+                                    tone="bad"
+                                    title={t('O repositório foi derrubado por um aviso de DMCA no GitHub.')}
+                                >
+                                    {t('Derrubado por DMCA')}
                                 </Tag>
                             </Show>
                             <Show when={row()?.held}>
-                                <Tag tone="plain" title={HELD}>
-                                    Em revisão
+                                <Tag tone="plain" title={t(HELD)}>
+                                    {t('Em revisão')}
                                 </Tag>
                             </Show>
                             <Show when={row()?.burst}>
-                                <Tag tone="bad" title={BURST}>
-                                    Nota sob suspeita
+                                <Tag tone="bad" title={t(BURST)}>
+                                    {t('Nota sob suspeita')}
                                 </Tag>
                             </Show>
                             <Show when={settled(view)?.port.repo ?? settled(extra)?.repo}>
@@ -457,24 +483,32 @@ export function PortPage(props: { id: string }) {
                                 run={run}
                                 rollback={rollback}
                                 repair={repair}
-                                uninstall={uninstall}
                                 blocked={blocked()}
                                 onVersions={() => setVersions(true)}
                             />
                         )}
                     </Show>
                 </Masthead>
-                <Show when={labOn()}>
+                <Show when={labOn() || own()}>
                     <Segmented
                         items={[
-                            { value: 'info', label: 'Visão geral' },
-                            { value: 'runs', label: 'Como roda' }
+                            { value: 'info', label: t('Visão geral') },
+                            ...(labOn() ? [{ value: 'runs' as const, label: t('Como roda') }] : []),
+                            ...(own()
+                                ? [
+                                      { value: 'mods' as const, label: t('Mods') },
+                                      { value: 'saves' as const, label: t('Saves') },
+                                      { value: 'tune' as const, label: t('Ajustes') },
+                                      { value: 'sessions' as const, label: t('Sessões') }
+                                  ]
+                                : [])
                         ]}
                         active={tab()}
                         onSelect={setTab}
                     />
                 </Show>
             </div>
+            <Installing id={props.id} />
             <Switch>
                 <Match when={labOn() && tab() === 'runs'}>
                     <div class="-mx-2 -mt-2 flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pt-2 pb-6">
@@ -492,10 +526,10 @@ export function PortPage(props: { id: string }) {
                                 <Show when={settled(extra)?.unavailable}>
                                     {(why) => <b class="text-bad">{why()}</b>}
                                 </Show>
-                                Este port ainda não está na lista do launcher.
+                                {t('Este port ainda não está na lista do launcher.')}
                             </span>
                             <Button kind="outline" onClick={() => open(`https://portwatch-vi.xyz/#${props.id}`)}>
-                                Ver no PortWatch
+                                {t('Ver no PortWatch')}
                             </Button>
                         </div>
                         {info()}
@@ -503,10 +537,14 @@ export function PortPage(props: { id: string }) {
                 </Match>
                 <Match when={view.state === 'errored'}>
                     <div class="flex flex-1 flex-col items-center justify-center gap-3">
-                        <Placeholder icon={alert} title="Não foi possível abrir este port" text={reason(view.error)} />
+                        <Placeholder
+                            icon={alert}
+                            title={t('Não foi possível abrir este port')}
+                            text={reason(view.error)}
+                        />
                         <div class="flex gap-3">
                             <Button kind="outline" onClick={() => refetch()}>
-                                Tentar de novo
+                                {t('Tentar de novo')}
                             </Button>
                             <Show when={installed()}>
                                 <Button
@@ -517,64 +555,57 @@ export function PortPage(props: { id: string }) {
                                             pushBanner({ id: `launch:${props.id}`, tone: 'danger', text: changed });
                                     }}
                                 >
-                                    {launching() === props.id ? 'Abrindo…' : 'Jogar'}
+                                    {launching() === props.id ? t('Abrindo…') : t('Jogar')}
                                 </Button>
                             </Show>
                         </div>
                     </div>
                 </Match>
                 <Match when={!settled(view)}>
-                    <Placeholder class="flex-1" icon={hourglass} title="Conferindo a versão no GitHub…" />
+                    <Placeholder class="flex-1" icon={hourglass} title={t('Conferindo a versão no GitHub…')} />
+                </Match>
+                <Match when={own() && tab() !== 'info' && settled(view)}>
+                    {(v) => (
+                        <div class="-mx-2 -mt-2 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-2 pt-2 pb-6">
+                            <Switch>
+                                <Match when={tab() === 'mods'}>
+                                    <PortMods id={props.id} name={v().port.name} onRepair={repair} />
+                                    <SixmPort port={v().port} tag={v().install?.tag ?? ''} />
+                                </Match>
+                                <Match when={tab() === 'saves'}>
+                                    <Saves id={props.id} name={v().port.name} />
+                                </Match>
+                                <Match when={tab() === 'tune'}>
+                                    <LaunchOptions id={props.id} />
+                                    <Keys id={props.id} />
+                                    <Shaders id={props.id} name={v().port.name} tag={v().install?.tag ?? ''} />
+                                    <Shortcut id={props.id} name={v().port.name} />
+                                    <Uninstall
+                                        id={props.id}
+                                        name={v().port.name}
+                                        disabled={busy() || !!playing() || !!blocked()}
+                                        onConfirm={uninstall}
+                                    />
+                                </Match>
+                                <Match when={tab() === 'sessions'}>
+                                    <Sessions id={props.id} />
+                                    <PortLog id={props.id} />
+                                </Match>
+                            </Switch>
+                        </div>
+                    )}
                 </Match>
                 <Match when={settled(view)}>
                     {(v) => (
                         <div class="-mx-2 -mt-2 flex min-h-0 flex-1 gap-6 overflow-y-auto px-2 pt-2 pb-6">
                             <div class="flex min-w-0 flex-1 flex-col gap-5">
-                                <NewVersion id={props.id} />
-                                <LastExit id={props.id} />
-                                {info()}
-                                <Show when={installing()}>
-                                    {(p) => (
-                                        <div class="flex flex-col gap-2 rounded-card p-4 panel">
-                                            <div class="flex justify-between text-sm">
-                                                <span class="font-semibold text-strong">{PHASE[p().phase]}</span>
-                                                <Show when={p().done > 0}>
-                                                    <span class="text-soft tabular-nums">
-                                                        {megabytes(p().done)}
-                                                        <Show when={p().total}>{(t) => ` de ${megabytes(t())}`}</Show>
-                                                    </span>
-                                                </Show>
-                                            </div>
-                                            <Meter
-                                                value={
-                                                    p().total
-                                                        ? p().done / (p().total ?? 1)
-                                                        : p().phase === 'baixando'
-                                                          ? 0.05
-                                                          : 1
-                                                }
-                                                class={p().total ? '' : 'animate-pulse'}
-                                            />
-                                            <Show when={p().phase === 'baixando'}>
-                                                <Button
-                                                    kind="outline"
-                                                    class="self-end"
-                                                    disabled={cancelling() === props.id}
-                                                    onClick={() => cancelInstall(props.id)}
-                                                >
-                                                    {cancelling() === props.id ? 'Cancelando…' : 'Cancelar'}
-                                                </Button>
-                                            </Show>
-                                        </div>
-                                    )}
-                                </Show>
-                                <SectionTitle>Versão</SectionTitle>
+                                {/* O que impede de instalar ou jogar vem antes dos números. */}
                                 <Show when={boot() && !boot()?.settings.gameDir}>
                                     <div class="flex items-center gap-3 rounded-card p-4 text-sm panel">
                                         <Glyph svg={alert} class="size-5 shrink-0 text-soft" />
-                                        <span class="flex-1">Escolha a pasta do jogo para instalar.</span>
+                                        <span class="flex-1">{t('Escolha a pasta do jogo para instalar.')}</span>
                                         <Button kind="outline" onClick={() => setPage({ name: 'settings' })}>
-                                            Configurações
+                                            {t('Configurações')}
                                         </Button>
                                     </div>
                                 </Show>
@@ -583,102 +614,39 @@ export function PortPage(props: { id: string }) {
                                         <div class="flex items-center gap-3 rounded-card p-4 text-sm panel">
                                             <Glyph svg={alert} class="size-5 shrink-0 text-bad" />
                                             <span class="flex-1">
-                                                {why()} Instalar e Jogar ficam parados até a pasta voltar.
+                                                {why()} {t('Instalar e Jogar ficam parados até a pasta voltar.')}
                                             </span>
                                             <Button kind="outline" onClick={() => setPage({ name: 'settings' })}>
-                                                Escolher a pasta
+                                                {t('Escolher a pasta')}
                                             </Button>
                                         </div>
                                     )}
                                 </Show>
-                                <Show
-                                    keyed
-                                    when={v().resolution.kind === 'ready' && v().resolution}
-                                    fallback={
-                                        <>
-                                            <div class="flex items-center gap-3 rounded-card p-4 text-sm panel">
-                                                <Glyph svg={lock} class="size-5 shrink-0 text-bad" />
-                                                <span class="flex-1">{message(v().resolution)}</span>
-                                                <Show
-                                                    when={v().resolution.kind === 'offline'}
-                                                    fallback={
-                                                        <Button
-                                                            kind="outline"
-                                                            onClick={() =>
-                                                                open(`https://portwatch-vi.xyz/#${v().port.id}`)
-                                                            }
-                                                        >
-                                                            PortWatch
-                                                        </Button>
-                                                    }
+                                <Show when={v().resolution.kind !== 'ready'}>
+                                    <div class="flex items-center gap-3 rounded-card p-4 text-sm panel">
+                                        <Glyph svg={lock} class="size-5 shrink-0 text-bad" />
+                                        <span class="flex-1">{message(v().resolution)}</span>
+                                        <Show
+                                            when={v().resolution.kind === 'offline'}
+                                            fallback={
+                                                <Button
+                                                    kind="outline"
+                                                    onClick={() => open(`https://portwatch-vi.xyz/#${v().port.id}`)}
                                                 >
-                                                    <Button kind="outline" onClick={online}>
-                                                        Tentar de novo
-                                                    </Button>
-                                                </Show>
-                                            </div>
-                                            <Show when={v().installedPresent && v().install}>
-                                                {(i) => <FactList items={[{ label: 'Instalada', value: i().tag }]} />}
-                                            </Show>
-                                        </>
-                                    }
-                                >
-                                    {(r) => {
-                                        // Keyed: a refetch (install, update, "voltar") brings a new object and
-                                        // the block is drawn again with it.
-                                        const ready = r as Extract<Resolution, { kind: 'ready' }>;
-                                        return (
-                                            <>
-                                                <FactList
-                                                    items={[
-                                                        { label: 'Disponível', value: ready.tag },
-                                                        { label: 'Publicada em', value: day(ready.published) },
-                                                        { label: 'Arquivo', value: ready.asset.name },
-                                                        {
-                                                            label: 'Tamanho',
-                                                            value: ready.asset.size ? megabytes(ready.asset.size) : '—'
-                                                        },
-                                                        {
-                                                            label: 'Conferência',
-                                                            value: ready.asset.sha256
-                                                                ? 'SHA-256 publicado'
-                                                                : 'Não verificado'
-                                                        },
-                                                        {
-                                                            label: 'Instalada',
-                                                            value: v().installedPresent
-                                                                ? (v().install?.tag ?? '—')
-                                                                : 'Não'
-                                                        }
-                                                    ]}
-                                                />
-                                                <Show when={ready.skipped}>
-                                                    {(tag) => (
-                                                        <Note>
-                                                            A {tag()} não tem o pacote que o launcher procura (o autor
-                                                            mudou o nome do arquivo); esta é a mais nova que tem.
-                                                        </Note>
-                                                    )}
-                                                </Show>
-                                            </>
-                                        );
-                                    }}
+                                                    PortWatch
+                                                </Button>
+                                            }
+                                        >
+                                            <Button kind="outline" onClick={online}>
+                                                {t('Tentar de novo')}
+                                            </Button>
+                                        </Show>
+                                    </div>
                                 </Show>
-                                <Show when={v().pinned}>
-                                    {(tag) => <Note>Fixado na {tag()}. Para voltar à mais recente: Versões.</Note>}
-                                </Show>
-                                <Show
-                                    when={v().resolution.kind === 'ready' && (v().resolution as { test: boolean }).test}
-                                >
-                                    <Note>Versão de teste: não é instalada nem atualizada sozinha.</Note>
-                                </Show>
-                                <Show when={v().port.note}>
-                                    <Note>{v().port.note}</Note>
-                                </Show>
-                                <Show when={(issues() ?? []).length}>
-                                    <SectionTitle>Pasta do jogo</SectionTitle>
+                                <Show when={hints().length}>
+                                    <SectionTitle>{t('Pasta do jogo')}</SectionTitle>
                                     <div class="flex flex-col gap-1.5">
-                                        <For each={issues()}>
+                                        <For each={hints()}>
                                             {(issue) => (
                                                 <div class="flex items-start gap-2 rounded-field px-4 py-3 text-sm panel">
                                                     <Glyph
@@ -691,19 +659,92 @@ export function PortPage(props: { id: string }) {
                                         </For>
                                     </div>
                                 </Show>
-                                <Runtimes view={v()} onDone={refetch} />
-                                <LaunchOptions id={props.id} />
-                                <Show when={v().installedPresent}>
-                                    <Shortcut id={props.id} name={v().port.name} />
-                                    <SixmPort port={v().port} tag={v().install?.tag ?? ''} />
-                                    <PortMods id={props.id} name={v().port.name} onRepair={repair} />
-                                    <Saves id={props.id} name={v().port.name} />
-                                    <Sessions id={props.id} />
-                                    <PortLog id={props.id} />
+                                <NewVersion id={props.id} />
+                                <LastExit id={props.id} />
+                                <Show when={lacking(v())}>
+                                    <Runtimes view={v()} onDone={refetch} />
+                                </Show>
+                                {info()}
+                                <SectionTitle>{t('Versão')}</SectionTitle>
+                                <Show
+                                    keyed
+                                    when={v().resolution.kind === 'ready' && v().resolution}
+                                    fallback={
+                                        <Show when={v().installedPresent && v().install}>
+                                            {(i) => (
+                                                <FactList
+                                                    items={[{ label: t('Instalada'), value: shownTag(i().tag) }]}
+                                                />
+                                            )}
+                                        </Show>
+                                    }
+                                >
+                                    {(r) => {
+                                        // Keyed: a refetch (install, update, "voltar") brings a new object and
+                                        // the block is drawn again with it.
+                                        const ready = r as Extract<Resolution, { kind: 'ready' }>;
+                                        return (
+                                            <>
+                                                <FactList
+                                                    items={[
+                                                        { label: t('Disponível'), value: ready.tag },
+                                                        { label: t('Publicada em'), value: day(ready.published) },
+                                                        { label: t('Arquivo'), value: ready.asset.name },
+                                                        {
+                                                            label: t('Tamanho'),
+                                                            value: ready.asset.size ? megabytes(ready.asset.size) : '—'
+                                                        },
+                                                        {
+                                                            label: t('Conferência'),
+                                                            value: ready.asset.sha256
+                                                                ? t('SHA-256 publicado')
+                                                                : t('Não verificado')
+                                                        },
+                                                        {
+                                                            label: t('Instalada'),
+                                                            value: v().installedPresent
+                                                                ? shownTag(v().install?.tag ?? '—')
+                                                                : t('Não')
+                                                        }
+                                                    ]}
+                                                />
+                                                <Show when={ready.skipped}>
+                                                    {(tag) => (
+                                                        <Note>
+                                                            {t(
+                                                                'A {tag} não tem o pacote que o launcher procura (o autor mudou o nome do arquivo); esta é a mais nova que tem.',
+                                                                { tag: tag() }
+                                                            )}
+                                                        </Note>
+                                                    )}
+                                                </Show>
+                                            </>
+                                        );
+                                    }}
+                                </Show>
+                                <Show when={v().pinned}>
+                                    {(tag) => (
+                                        <Note>
+                                            {t('Fixado na {tag}. Para voltar à mais recente: Versões.', {
+                                                tag: shownTag(tag())
+                                            })}
+                                        </Note>
+                                    )}
+                                </Show>
+                                <Show
+                                    when={v().resolution.kind === 'ready' && (v().resolution as { test: boolean }).test}
+                                >
+                                    <Note>{t('Versão de teste: não é instalada nem atualizada sozinha.')}</Note>
+                                </Show>
+                                <Show when={v().port.note}>
+                                    <Note>{t(v().port.note ?? '')}</Note>
+                                </Show>
+                                <Show when={!lacking(v())}>
+                                    <Runtimes view={v()} onDone={refetch} />
                                 </Show>
                             </div>
                             <aside class="flex w-[24rem] shrink-0 flex-col gap-3 rounded-card p-5 panel">
-                                <SectionTitle>Notas da versão</SectionTitle>
+                                <SectionTitle>{t('Notas da versão')}</SectionTitle>
                                 <Show
                                     when={
                                         v().resolution.kind === 'ready' &&
@@ -712,8 +753,10 @@ export function PortPage(props: { id: string }) {
                                     fallback={
                                         <p class="text-sm text-soft">
                                             {v().resolution.kind === 'ready'
-                                                ? 'O autor não escreveu notas para esta versão.'
-                                                : 'Sem notas: ainda não há versão publicada que o launcher possa instalar.'}
+                                                ? t('O autor não escreveu notas para esta versão.')
+                                                : t(
+                                                      'Sem notas: ainda não há versão publicada que o launcher possa instalar.'
+                                                  )}
                                         </p>
                                     }
                                 >
@@ -735,6 +778,47 @@ export function PortPage(props: { id: string }) {
     );
 }
 
+/** Download or install in progress: the same card over any tab. */
+function Installing(props: { id: string }) {
+    return (
+        <Show when={progress()[props.id]}>
+            {(p) => (
+                <div class="flex flex-col gap-2 rounded-card p-4 panel">
+                    <div class="flex justify-between text-sm">
+                        <span class="font-semibold text-strong">{t(PHASE[p().phase])}</span>
+                        <Show when={p().done > 0}>
+                            <span class="text-soft tabular-nums">
+                                <Show when={p().total} fallback={megabytes(p().done)}>
+                                    {(total) =>
+                                        t('{done} de {total}', {
+                                            done: megabytes(p().done),
+                                            total: megabytes(total())
+                                        })
+                                    }
+                                </Show>
+                            </span>
+                        </Show>
+                    </div>
+                    <Meter
+                        value={p().total ? p().done / (p().total ?? 1) : p().phase === 'baixando' ? 0.05 : 1}
+                        class={p().total ? '' : 'animate-pulse'}
+                    />
+                    <Show when={p().phase === 'baixando'}>
+                        <Button
+                            kind="outline"
+                            class="self-end"
+                            disabled={cancelling() === props.id}
+                            onClick={() => cancelInstall(props.id)}
+                        >
+                            {cancelling() === props.id ? t('Cancelando…') : t('Cancelar')}
+                        </Button>
+                    </Show>
+                </div>
+            )}
+        </Show>
+    );
+}
+
 /** Quiet notice after an update, until the notes are opened or dismissed. */
 function NewVersion(props: { id: string }) {
     const notes = () => {
@@ -746,12 +830,12 @@ function NewVersion(props: { id: string }) {
             {(n) => (
                 <div class="flex shrink-0 items-center gap-3 rounded-card p-4 text-sm panel">
                     <Glyph svg={check} class="size-5 shrink-0 text-ok" />
-                    <span class="flex-1">Atualizado para {n().tag}.</span>
+                    <span class="flex-1">{t('Atualizado para {tag}.', { tag: shownTag(n().tag) })}</span>
                     <Button kind="outline" onClick={() => setNotesOpen([props.id])}>
-                        O que mudou
+                        {t('O que mudou')}
                     </Button>
                     <Button kind="outline" onClick={() => markNotesSeen([props.id])}>
-                        Dispensar
+                        {t('Dispensar')}
                     </Button>
                 </div>
             )}
@@ -759,17 +843,24 @@ function NewVersion(props: { id: string }) {
     );
 }
 
+/** Installed and still without a runtime the launcher installs: the port would not open. */
+const lacking = (view: PortView) =>
+    view.installedPresent && view.runtimes.some((rt) => rt.auto && rt.applies && rt.present === false);
+
 function runtimeState(port: string, rt: RuntimeStatus) {
     const p = runtimeProgress();
     if (p?.id === port && p.name === rt.name) {
-        if (p.done) return `Baixando ${megabytes(p.done)}${p.total ? ` de ${megabytes(p.total)}` : ''}`;
-        return rt.winget ? 'Instalando pelo winget…' : 'Baixando…';
+        if (p.done)
+            return p.total
+                ? t('Baixando {done} de {total}', { done: megabytes(p.done), total: megabytes(p.total) })
+                : t('Baixando {done}', { done: megabytes(p.done) });
+        return rt.winget ? t('Instalando pelo winget…') : t('Baixando…');
     }
-    if (runtimeIsDone(port, rt.name)) return 'Instalado';
-    if (!rt.applies) return 'Só para placas NVIDIA';
-    if (rt.present === null) return 'Instale o port para conferir';
-    if (rt.present) return rt.auto ? 'Instalado' : 'Encontrado';
-    return rt.auto ? 'Falta' : 'Não encontrado';
+    if (runtimeIsDone(port, rt.name)) return t('Instalado');
+    if (!rt.applies) return t('Só para placas NVIDIA');
+    if (rt.present === null) return t('Instale o port para conferir');
+    if (rt.present) return rt.auto ? t('Instalado') : t('Encontrado');
+    return rt.auto ? t('Falta') : t('Não encontrado');
 }
 
 function Runtimes(props: { view: PortView; onDone: () => void }) {
@@ -791,15 +882,15 @@ function Runtimes(props: { view: PortView; onDone: () => void }) {
                     <Show when={missing().length > 1}>
                         <Button kind="outline" disabled={locked()} onClick={() => run()}>
                             {runtimeProgress()?.id === id() && !runtimeProgress()?.name
-                                ? 'Instalando…'
-                                : 'Instalar todos'}
+                                ? t('Instalando…')
+                                : t('Instalar todos')}
                         </Button>
                     </Show>
                 }
             >
-                Runtimes
+                {t('Runtimes')}
             </SectionTitle>
-            <Show when={props.view.runtimes.length} fallback={<Note>O autor não documenta runtimes.</Note>}>
+            <Show when={props.view.runtimes.length} fallback={<Note>{t('O autor não documenta runtimes.')}</Note>}>
                 <div class="flex flex-col gap-1.5">
                     <For each={props.view.runtimes}>
                         {(rt) => (
@@ -814,7 +905,7 @@ function Runtimes(props: { view: PortView; onDone: () => void }) {
                                     {rt.label ?? RUNTIMES[rt.name.split('@')[0]] ?? rt.name}
                                     <Show when={rt.source}>
                                         <span class="ml-2 text-xs text-soft">
-                                            fonte oficial: {rt.source}
+                                            {t('fonte oficial: {source}', { source: rt.source ?? '' })}
                                             {rt.winget ? ' (winget)' : ''}
                                         </span>
                                     </Show>
@@ -826,7 +917,7 @@ function Runtimes(props: { view: PortView; onDone: () => void }) {
                                     }
                                 >
                                     <Button kind="outline" disabled={locked()} onClick={() => run(rt.name)}>
-                                        Instalar
+                                        {t('Instalar')}
                                     </Button>
                                 </Show>
                             </div>
@@ -841,8 +932,9 @@ function Runtimes(props: { view: PortView; onDone: () => void }) {
             </Show>
             <Show when={manual()}>
                 <Note>
-                    O autor não diz a versão ou a pasta destes runtimes. Eles vêm no pacote do port ou estão no README
-                    dele.
+                    {t(
+                        'O autor não diz a versão ou a pasta destes runtimes. Eles vêm no pacote do port ou estão no README dele.'
+                    )}
                 </Note>
             </Show>
         </>
@@ -859,10 +951,12 @@ function Follow(props: { id: string; outside: boolean }) {
             disabled={saving()}
             title={
                 on()
-                    ? 'Você segue este port. Clique para parar de seguir.'
+                    ? t('Você segue este port. Clique para parar de seguir.')
                     : props.outside
-                      ? 'Fica na aba Seguindo do Ranking. O aviso de versão nova vale quando ele entrar na lista do launcher.'
-                      : 'Avisa aqui (e no Windows, com o launcher aberto) quando sair versão nova.'
+                      ? t(
+                            'Fica na aba Seguindo do Ranking. O aviso de versão nova vale quando ele entrar na lista do launcher.'
+                        )
+                      : t('Avisa aqui (e no Windows, com o launcher aberto) quando sair versão nova.')
             }
             onClick={() => {
                 setSaving(true);
@@ -870,7 +964,7 @@ function Follow(props: { id: string; outside: boolean }) {
             }}
         >
             <Glyph svg={star} class={`size-4 ${on() ? 'text-flame [&_path]:fill-current' : ''}`} />
-            {on() ? 'Seguindo' : 'Seguir'}
+            {on() ? t('Seguindo') : t('Seguir')}
         </Button>
     );
 }
@@ -880,7 +974,6 @@ function Actions(props: {
     run: (tag?: string | null) => void;
     rollback: () => void;
     repair: () => void;
-    uninstall: () => void;
     /** Why nothing can install or play now (game folder gone); null when all is fine. */
     blocked: string | null;
     onVersions: () => void;
@@ -905,14 +998,6 @@ function Actions(props: {
     });
     const [stopping, setStopping] = createSignal(false);
     const [ending, setEnding] = createSignal(false);
-    const [removing, setRemoving] = createSignal<{ dir: string; savesInside: boolean; savesKnown: boolean } | null>(
-        null
-    );
-    // The backend runs every check first: a refusal shows before the dialog opens.
-    const askUninstall = () =>
-        call<{ dir: string; savesInside: boolean; savesKnown: boolean }>('port_uninstall', { id: id(), dry: true })
-            .then(setRemoving)
-            .catch((error) => pushBanner({ id: `port-result:${id()}`, tone: 'danger', text: reason(error) }));
     const play = async (force = false) => {
         setChanged(null);
         setChanged(await launchPort(id(), force, cleanPlay));
@@ -926,12 +1011,16 @@ function Actions(props: {
                     disabled={disabled()}
                     title={
                         props.view.rollback
-                            ? `Volta para a ${props.view.rollback === UNKNOWN_TAG ? 'versão que você já tinha' : props.view.rollback}, guardada no PC: sem baixar de novo.`
-                            : `Baixa de novo a ${props.view.install?.previous}.`
+                            ? props.view.rollback === UNKNOWN_TAG
+                                ? t('Volta para a versão que você já tinha, guardada no PC: sem baixar de novo.')
+                                : t('Volta para a {tag}, guardada no PC: sem baixar de novo.', {
+                                      tag: props.view.rollback
+                                  })
+                            : t('Baixa de novo a {tag}.', { tag: props.view.install?.previous ?? '' })
                     }
                     onClick={() => (props.view.rollback ? props.rollback() : props.run(props.view.install?.previous))}
                 >
-                    Voltar para a anterior
+                    {t('Voltar para a anterior')}
                 </Button>
             </Show>
             <Show when={props.view.pinned}>
@@ -946,7 +1035,7 @@ function Actions(props: {
                             )
                     }
                 >
-                    Voltar à mais recente
+                    {t('Voltar à mais recente')}
                 </Button>
             </Show>
             <Button
@@ -954,35 +1043,30 @@ function Actions(props: {
                 disabled={r().kind === 'unavailable' || r().kind === 'offline' || disabled()}
                 onClick={props.onVersions}
             >
-                Versões
+                {t('Versões')}
             </Button>
-            <Show when={installed() && playing() !== id()}>
-                <Button kind="outline" disabled={disabled()} onClick={askUninstall}>
-                    Desinstalar
-                </Button>
-            </Show>
             <Show when={unknown() && playing() !== id()}>
                 <Button
                     kind="outline"
                     disabled={disabled() || !ready()}
-                    title="Baixa a versão oficial. A pasta que você tem fica guardada para voltar."
+                    title={t('Baixa a versão oficial. A pasta que você tem fica guardada para voltar.')}
                     onClick={() => props.run(null)}
                 >
-                    Instalar a oficial
+                    {t('Instalar a oficial')}
                 </Button>
             </Show>
             <Show when={!installed() && props.view.port.exe.length}>
                 <Adopt id={id()} name={props.view.port.name} disabled={disabled() || noGame()} />
             </Show>
+            <Show when={outdated() && playing() !== id()}>
+                <Button kind="outline" disabled={disabled()} onClick={() => props.run(null)}>
+                    {t('Atualizar')}
+                </Button>
+            </Show>
             <Switch>
                 <Match when={playing() === id()}>
                     <Button kind="danger" disabled={ending()} onClick={() => setStopping(true)}>
-                        {ending() ? 'Encerrando…' : 'Encerrar'}
-                    </Button>
-                </Match>
-                <Match when={outdated()}>
-                    <Button disabled={disabled()} onClick={() => props.run(null)}>
-                        Atualizar
+                        {ending() ? t('Encerrando…') : t('Encerrar')}
                     </Button>
                 </Match>
                 <Match when={installed()}>
@@ -994,28 +1078,28 @@ function Actions(props: {
                             play();
                         }}
                     >
-                        {launching() === id() ? 'Abrindo…' : 'Jogar'}
+                        {launching() === id() ? t('Abrindo…') : t('Jogar')}
                     </Button>
                 </Match>
                 <Match when={true}>
                     <Button
                         disabled={disabled() || !ready() || noGame()}
-                        title={noGame() ? 'Escolha a pasta do jogo em Configurações.' : (props.blocked ?? undefined)}
+                        title={noGame() ? t('Escolha a pasta do jogo em Configurações.') : (props.blocked ?? undefined)}
                         onClick={() => props.run(null)}
                     >
-                        Instalar
+                        {t('Instalar')}
                     </Button>
                 </Match>
             </Switch>
             <Show when={changed()}>
                 {(text) => (
                     <Modal
-                        title="Executável alterado"
+                        title={t('Executável alterado')}
                         onClose={() => setChanged(null)}
                         actions={
                             <>
                                 <Button kind="outline" onClick={() => play(true)}>
-                                    Abrir mesmo assim
+                                    {t('Abrir mesmo assim')}
                                 </Button>
                                 <Button
                                     onClick={() => {
@@ -1023,7 +1107,7 @@ function Actions(props: {
                                         props.repair();
                                     }}
                                 >
-                                    Reparar
+                                    {t('Reparar')}
                                 </Button>
                             </>
                         }
@@ -1031,20 +1115,24 @@ function Actions(props: {
                         <p>{text()}</p>
                         <p>
                             {unknown()
-                                ? 'Reparar baixa a versão oficial e confere o SHA-256. A pasta de agora fica guardada.'
-                                : `Reparar baixa a mesma versão (${props.view.install?.tag}) e confere o SHA-256.`}
+                                ? t(
+                                      'Reparar baixa a versão oficial e confere o SHA-256. A pasta de agora fica guardada.'
+                                  )
+                                : t('Reparar baixa a mesma versão ({tag}) e confere o SHA-256.', {
+                                      tag: props.view.install?.tag ?? ''
+                                  })}
                         </p>
                     </Modal>
                 )}
             </Show>
             <Show when={stopping()}>
                 <Modal
-                    title="Encerrar o jogo?"
+                    title={t('Encerrar o jogo?')}
                     onClose={() => setStopping(false)}
                     actions={
                         <>
                             <Button kind="outline" onClick={() => setStopping(false)}>
-                                Cancelar
+                                {t('Cancelar')}
                             </Button>
                             <Button
                                 kind="danger"
@@ -1054,59 +1142,17 @@ function Actions(props: {
                                     stopPort().finally(() => setEnding(false));
                                 }}
                             >
-                                Encerrar
+                                {t('Encerrar')}
                             </Button>
                         </>
                     }
                 >
                     <p>
-                        Fecha o port, o jogo e tudo o que eles abriram. O que não foi salvo no jogo se perde. Use só se
-                        o jogo travou ou não fecha.
+                        {t(
+                            'Fecha o port, o jogo e tudo o que eles abriram. O que não foi salvo no jogo se perde. Use só se o jogo travou ou não fecha.'
+                        )}
                     </p>
                 </Modal>
-            </Show>
-            <Show when={removing()}>
-                {(plan) => (
-                    <Modal
-                        title={`Desinstalar ${props.view.port.name}?`}
-                        onClose={() => setRemoving(null)}
-                        actions={
-                            <>
-                                <Button kind="outline" onClick={() => setRemoving(null)}>
-                                    Cancelar
-                                </Button>
-                                <Button
-                                    kind="danger"
-                                    onClick={() => {
-                                        setRemoving(null);
-                                        props.uninstall();
-                                    }}
-                                >
-                                    Desinstalar
-                                </Button>
-                            </>
-                        }
-                    >
-                        <div class="flex flex-col gap-1">
-                            <span>
-                                Sai do PC a pasta do port, com a versão guardada para voltar e os mods instalados nele:
-                            </span>
-                            <code class="well rounded-field px-3 py-2 font-mono text-xs break-all text-ink">
-                                {plan().dir}
-                            </code>
-                        </div>
-                        <p>
-                            {plan().savesInside
-                                ? 'Há saves dentro dessa pasta: antes de apagar, o launcher faz um backup deles.'
-                                : plan().savesKnown
-                                  ? 'Os saves ficam fora da pasta do port e continuam no PC.'
-                                  : 'Não sabemos onde este port guarda os saves e não achamos nenhum nessa pasta. Se você tem progresso nele, copie antes.'}{' '}
-                            {plan().savesKnown
-                                ? 'Os backups de saves continuam guardados e voltam a aparecer em Saves se você instalar de novo.'
-                                : 'Os backups ficam em %APPDATA%\\ImagicTheLauncher\\backups.'}
-                        </p>
-                    </Modal>
-                )}
             </Show>
         </div>
     );

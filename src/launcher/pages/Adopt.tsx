@@ -5,6 +5,7 @@ import { adoptPort, pushBanner } from '@/launcher/store';
 import type { FoundPort } from '@/launcher/types';
 import { call, reason } from '@/lib/api';
 import { megabytes } from '@/lib/format';
+import { t, tn } from '@/lib/i18n';
 
 /** "Já tenho este port": pick the folder, see what was found, then record it. */
 export function Adopt(props: { id: string; name: string; disabled: boolean }) {
@@ -24,17 +25,17 @@ export function Adopt(props: { id: string; name: string; disabled: boolean }) {
     return (
         <>
             <Button kind="outline" disabled={props.disabled || looking()} onClick={pick}>
-                {looking() ? 'Conferindo…' : 'Já tenho este port'}
+                {looking() ? t('Conferindo…') : t('Já tenho este port')}
             </Button>
             <Show when={found()}>
                 {(f) => (
                     <Modal
-                        title={`Usar este ${props.name}?`}
+                        title={t('Usar este {name}?', { name: props.name })}
                         onClose={() => setFound(null)}
                         actions={
                             <>
                                 <Button kind="outline" onClick={() => setFound(null)}>
-                                    Cancelar
+                                    {t('Cancelar')}
                                 </Button>
                                 <Button
                                     onClick={() => {
@@ -44,14 +45,22 @@ export function Adopt(props: { id: string; name: string; disabled: boolean }) {
                                         adoptPort(props.id, path);
                                     }}
                                 >
-                                    {f().inPlace ? 'Usar esta pasta' : 'Copiar e usar'}
+                                    {f().inPlace ? t('Usar esta pasta') : t('Copiar e usar')}
                                 </Button>
                             </>
                         }
                     >
                         <div class="flex flex-col gap-1">
                             <span>
-                                Achamos o {f().exe} ({megabytes(f().size)}, {f().files} arquivos) em:
+                                {tn(
+                                    f().files,
+                                    'Achamos o {exe} ({size}, 1 arquivo) em:',
+                                    'Achamos o {exe} ({size}, {n} arquivos) em:',
+                                    {
+                                        exe: f().exe,
+                                        size: megabytes(f().size)
+                                    }
+                                )}
                             </span>
                             <code class="well rounded-field px-3 py-2 font-mono text-xs break-all text-ink">
                                 {f().path}
@@ -59,19 +68,19 @@ export function Adopt(props: { id: string; name: string; disabled: boolean }) {
                         </div>
                         <Show
                             when={!f().inPlace}
-                            fallback={<p>Ela já está no lugar certo: nada é copiado, movido ou apagado.</p>}
+                            fallback={<p>{t('Ela já está no lugar certo: nada é copiado, movido ou apagado.')}</p>}
                         >
                             <div class="flex flex-col gap-1">
-                                <span>A pasta é copiada para a pasta do jogo. A original fica como está:</span>
+                                <span>{t('A pasta é copiada para a pasta do jogo. A original fica como está:')}</span>
                                 <code class="well rounded-field px-3 py-2 font-mono text-xs break-all text-ink">
                                     {f().dest}
                                 </code>
                             </div>
                         </Show>
                         <p>
-                            A versão aparece como desconhecida; você pode instalar a oficial depois, e esta fica
-                            guardada até a atualização seguinte. Atualizar e Desinstalar passam a valer para a pasta do
-                            launcher.
+                            {t(
+                                'A versão aparece como desconhecida; você pode instalar a oficial depois, e esta fica guardada até a atualização seguinte. Atualizar e Desinstalar passam a valer para a pasta do launcher.'
+                            )}
                         </p>
                     </Modal>
                 )}
