@@ -33,6 +33,22 @@ pub struct ModInstall {
     /// Switched off: the file sits as `<file>.off`.
     #[serde(default)]
     pub off: bool,
+    /// The other files of a mod installed from a zip on this PC.
+    #[serde(default)]
+    pub extra: Vec<String>,
+    /// Set on a mod installed from a file on this PC: the name it is shown with. No updates.
+    #[serde(default)]
+    pub from_pc: Option<String>,
+    /// SHA-256 of each settings file as installed, so one the person changed is kept on update.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub configs: BTreeMap<String, String>,
+}
+
+impl ModInstall {
+    /// Every file this mod wrote, relative to the game folder.
+    pub fn files(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.file).chain(&self.extra)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -57,6 +73,14 @@ pub struct Settings {
     pub following: Vec<String>,
     /// Newest version seen of each followed port, to tell when another one comes out.
     pub seen_tags: BTreeMap<String, String>,
+    /// Ports that changed version whose notes the person has not opened or dismissed yet.
+    pub update_notes: BTreeMap<String, UpdateNotes>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct UpdateNotes {
+    pub tag: String,
+    pub notes: String,
 }
 
 pub fn game_key(dir: &str) -> String {
@@ -117,6 +141,23 @@ impl Settings {
         }
         self.pinned.remove(port);
         self.options.remove(port);
+        self.update_notes.remove(port);
+    }
+
+    /// Call before `record`: keeps the notes to show when an installed port changes version.
+    pub fn note_update(&mut self, port: &str, new: &Install, notes: Option<String>) {
+        if self.install(port).is_none_or(|old| old.tag == new.tag) {
+            return;
+        }
+        match notes.filter(|n| !n.trim().is_empty()) {
+            Some(notes) => {
+                let notes = notes.chars().take(20_000).collect();
+                self.update_notes.insert(port.into(), UpdateNotes { tag: new.tag.clone(), notes });
+            }
+            None => {
+                self.update_notes.remove(port);
+            }
+        }
     }
 
     pub fn record(&mut self, port: &str, install: Install) {
@@ -177,7 +218,7 @@ mod tests {
         let install = Install { tag: "v1".into(), exe: "p\\p.exe".into(), asset: "p.zip".into(), size: 1, sha256: None, variant: "any".into(), previous: None, installed_at: 0, exe_sha256: None, before: None };
         s.record("p", install.clone());
         s.record("q", install);
-        let m = ModInstall { tag: "v1".into(), file: "p\\mods\\a.asi".into(), sha256: None, off: false };
+        let m = ModInstall { tag: "v1".into(), file: "p\\mods\\a.asi".into(), sha256: None, off: false, extra: vec![], from_pc: None, configs: Default::default() };
         s.record_mod("p/a".into(), Some(m.clone()));
         s.record_mod("pq/a".into(), Some(m));
         s.pinned.insert("p".into(), "v1".into());
@@ -188,6 +229,24 @@ mod tests {
         assert_eq!(s.mods_here().keys().collect::<Vec<_>>(), ["pq/a"], "only this port's mods");
         assert!(s.pinned.is_empty() && s.options.is_empty());
         assert_eq!((s.following.as_slice(), s.seen_tags.len()), (["p".to_string()].as_slice(), 1));
+    }
+
+    #[test]
+    fn notes_are_kept_only_when_an_installed_port_changes_version() {
+        let mut s = Settings { game_dir: Some("E:\\Game".into()), ..Default::default() };
+        let at = |tag: &str| Install { tag: tag.into(), exe: "p\\p.exe".into(), asset: "p.zip".into(), size: 1, sha256: None, variant: "any".into(), previous: None, installed_at: 0, exe_sha256: None, before: None };
+        s.note_update("p", &at("v1"), Some("first".into()));
+        assert!(s.update_notes.is_empty(), "a new install announces nothing");
+        s.record("p", at("v1"));
+        s.note_update("p", &at("v1"), Some("same".into()));
+        assert!(s.update_notes.is_empty(), "a repair announces nothing");
+        s.note_update("p", &at("v2"), Some("changes".into()));
+        assert_eq!(s.update_notes.get("p"), Some(&UpdateNotes { tag: "v2".into(), notes: "changes".into() }));
+        s.record("p", at("v2"));
+        s.note_update("p", &at("v3"), None);
+        assert!(s.update_notes.is_empty(), "a version without notes drops the old ones");
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.update_notes.is_empty());
     }
 
     #[test]

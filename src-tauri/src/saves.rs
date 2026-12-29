@@ -83,6 +83,32 @@ pub fn resolve(candidates: &[String], port_dir: &Path, env: impl Fn(&str) -> Opt
     all.iter().find(|p| p.is_dir()).or(all.first()).cloned()
 }
 
+/// Save folders inside `root`: the ones named like the title id that any port of our list uses
+/// (`titles`). Covers a port whose save folder we do not know. Links are not followed.
+pub fn inside(root: &Path, titles: &std::collections::BTreeSet<String>) -> Vec<PathBuf> {
+    let (mut found, mut stack) = (vec![], vec![(root.to_path_buf(), 0)]);
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            if !std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_dir() && !crate::install::is_link(&m)) {
+                continue;
+            }
+            if titles.contains(&e.file_name().to_string_lossy().to_ascii_lowercase()) {
+                found.push(e.path());
+            } else if depth < 6 {
+                stack.push((e.path(), depth + 1));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The last folder of a save path of the list ("7952987A").
+pub fn title(template: &str) -> Option<String> {
+    template.rsplit(['\\', '/']).next().filter(|t| !t.is_empty() && !t.contains(['%', '{'])).map(str::to_ascii_lowercase)
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Backup {
@@ -246,25 +272,31 @@ pub fn restore(zip_path: &Path, target: &Path, protected: &[PathBuf], now: u64) 
         let _ = std::fs::remove_dir_all(&staged);
         return Err(e);
     }
+    swap(&staged, target, "antes-de-restaurar", now)
+}
+
+/// Puts `staged` where `target` is. The current folder is never deleted: it goes to
+/// `<pasta>.<label>-<hora>`. On any failure it stays as it was.
+pub fn swap(staged: &Path, target: &Path, label: &str, now: u64) -> Result<(), String> {
     if !target.exists() {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(io)?;
         }
-        return crate::install::rename(&staged, target).map_err(io);
+        return crate::install::rename(staged, target).map_err(io);
     }
-    let mut aside = PathBuf::from(format!("{}.antes-de-restaurar-{now}", target.display()));
+    let mut aside = PathBuf::from(format!("{}.{label}-{now}", target.display()));
     let mut n = 2;
     while aside.exists() {
-        aside = PathBuf::from(format!("{}.antes-de-restaurar-{now}~{n}", target.display()));
+        aside = PathBuf::from(format!("{}.{label}-{now}~{n}", target.display()));
         n += 1;
     }
     if let Err(e) = crate::install::rename(target, &aside) {
-        let _ = std::fs::remove_dir_all(&staged);
+        let _ = std::fs::remove_dir_all(staged);
         return Err(io(e));
     }
-    if let Err(e) = crate::install::rename(&staged, target) {
+    if let Err(e) = crate::install::rename(staged, target) {
         let _ = crate::install::rename(&aside, target);
-        let _ = std::fs::remove_dir_all(&staged);
+        let _ = std::fs::remove_dir_all(staged);
         return Err(io(e));
     }
     Ok(())
@@ -290,6 +322,22 @@ mod tests {
 
     fn env(var: &str) -> Option<String> {
         (var == "LOCALAPPDATA").then(|| "C:\\Local".into())
+    }
+
+    #[test]
+    fn save_folders_of_a_port_we_know_nothing_about_are_found_inside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["p/data/7952987A/saves", "p/User/deep/7952987a", "p/data/other", "outside/7952987A"] {
+            std::fs::create_dir_all(dir.path().join(d)).unwrap();
+        }
+        let link = dir.path().join("p").join("link");
+        std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(dir.path().join("outside")).output().unwrap();
+        let titles = [r"%LOCALAPPDATA%\larp\data\7952987A", "{portDir}", "%X%"].iter().filter_map(|t| title(t)).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(titles.iter().collect::<Vec<_>>(), ["7952987a"]);
+        let mut found: Vec<String> = inside(&dir.path().join("p"), &titles).iter().map(|p| p.strip_prefix(dir.path()).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        found.sort();
+        assert_eq!(found, ["p/User/deep/7952987a", "p/data/7952987A"]);
+        let _ = std::fs::remove_dir(&link);
     }
 
     #[test]

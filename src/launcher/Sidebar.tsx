@@ -1,5 +1,4 @@
 import { createSignal, For, Show } from 'solid-js';
-import { Portal } from 'solid-js/web';
 import { Glyph } from '@/components/Glyph';
 import { Masthead } from '@/components/Masthead';
 import cpu from '@/icons/cpu.svg?raw';
@@ -111,11 +110,7 @@ export function Sidebar() {
             </Show>
             <Show when={log()}>
                 {/* Shown over the page like every dialog, not squeezed into the 15rem sidebar. */}
-                {(sections) => (
-                    <Portal mount={document.querySelector('main') ?? undefined}>
-                        <Changelog title="Versões" sections={sections()} onClose={() => setLog(null)} />
-                    </Portal>
-                )}
+                {(sections) => <Changelog title="Versões" sections={sections()} onClose={() => setLog(null)} />}
             </Show>
         </aside>
     );

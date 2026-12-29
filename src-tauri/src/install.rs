@@ -254,13 +254,9 @@ fn unpack_limit(zip_len: u64) -> u64 {
     zip_len.saturating_mul(50).clamp(1 << 30, 64 << 30)
 }
 
-pub fn extract(zip_path: &Path, dest: &Path, exe_names: &[String], clean_dirs: &[String]) -> Result<String, String> {
-    let file = std::fs::File::open(zip_path).map_err(|e| io_message(&e))?;
-    let zip_len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let mut archive = zip::ZipArchive::new(file).map_err(|_| "O pacote baixado não é um .zip válido.".to_string())?;
-    if archive.len() > MAX_ENTRIES {
-        return Err(format!("O pacote tem arquivos demais ({}). Instalação cancelada.", archive.len()));
-    }
+/// Name and "is a folder" of every entry, refused before anything is written when one leaves the
+/// destination or the whole unpacks to an absurd size.
+pub fn zip_entries(archive: &mut zip::ZipArchive<std::fs::File>, zip_len: u64) -> Result<Vec<(String, bool)>, String> {
     let mut entries = Vec::new();
     let mut unpacked: u64 = 0;
     for i in 0..archive.len() {
@@ -274,6 +270,34 @@ pub fn extract(zip_path: &Path, dest: &Path, exe_names: &[String], clean_dirs: &
     if unpacked > unpack_limit(zip_len) {
         return Err("O pacote descompacta para um tamanho fora do normal. Instalação cancelada.".into());
     }
+    Ok(entries)
+}
+
+/// Never more than the size the zip declared for this entry, with its CRC checked.
+pub fn copy_entry<R: std::io::Read>(entry: &mut zip::read::ZipFile<'_, R>, out: &mut impl std::io::Write, rel: &str) -> Result<(), String> {
+    use std::io::Read;
+    let declared = entry.size();
+    // Sem código do Windows o erro é do próprio zip (dado quebrado): começa com "O pacote", então o arquivo baixado é apagado.
+    let corrupt = |e: std::io::Error| match e.raw_os_error() {
+        Some(_) => io_message(&e),
+        None => format!("O pacote baixado está corrompido ({rel}). Tente de novo para baixar outra vez."),
+    };
+    std::io::copy(&mut (&mut *entry).take(declared), out).map_err(corrupt)?;
+    // Uma leitura além do tamanho declarado faz o zip conferir o CRC, que o `take` acima pularia.
+    if entry.read(&mut [0u8; 1]).map_err(corrupt)? > 0 {
+        return Err(format!("O pacote baixado está corrompido ({rel}). Tente de novo para baixar outra vez."));
+    }
+    Ok(())
+}
+
+pub fn extract(zip_path: &Path, dest: &Path, exe_names: &[String], clean_dirs: &[String]) -> Result<String, String> {
+    let file = std::fs::File::open(zip_path).map_err(|e| io_message(&e))?;
+    let zip_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut archive = zip::ZipArchive::new(file).map_err(|_| "O pacote baixado não é um .zip válido.".to_string())?;
+    if archive.len() > MAX_ENTRIES {
+        return Err(format!("O pacote tem arquivos demais ({}). Instalação cancelada.", archive.len()));
+    }
+    let entries = zip_entries(&mut archive, zip_len)?;
     let top = single_top(&entries, exe_names);
     let strip = |p: &str| -> Option<String> {
         match &top {
@@ -330,18 +354,7 @@ pub fn extract(zip_path: &Path, dest: &Path, exe_names: &[String], clean_dirs: &
             std::fs::create_dir_all(parent).map_err(|e| io_message(&e))?;
         }
         let mut out = std::fs::File::create(&target).map_err(|e| io_message(&e))?;
-        // Never more than the size the zip declared for this entry.
-        let declared = entry.size();
-        // Sem código do Windows o erro é do próprio zip (dado quebrado): começa com "O pacote", então o arquivo baixado é apagado.
-        let corrupt = |e: std::io::Error| match e.raw_os_error() {
-            Some(_) => io_message(&e),
-            None => format!("O pacote baixado está corrompido ({rel}). Tente de novo para baixar outra vez."),
-        };
-        std::io::copy(&mut (&mut entry).take(declared), &mut out).map_err(corrupt)?;
-        // Uma leitura além do tamanho declarado faz o zip conferir o CRC, que o `take` acima pularia.
-        if entry.read(&mut [0u8; 1]).map_err(corrupt)? > 0 {
-            return Err(format!("O pacote baixado está corrompido ({rel}). Tente de novo para baixar outra vez."));
-        }
+        copy_entry(&mut entry, &mut out, &rel)?;
     }
     Ok(exe)
 }
@@ -359,7 +372,7 @@ fn single_top(entries: &[(String, bool)], exe_names: &[String]) -> Option<String
 /// Files the port's author shipped, written next to the port after each install. User files
 /// (config, saves, mods) also carry the author's hash, so an update can tell an edited file apart.
 pub const RECORD: &str = ".imagic-install.txt";
-const STAGING: &str = ".imagic-instalando";
+pub const STAGING: &str = ".imagic-instalando";
 
 /// Deletes `<port>.new` left by a launcher closed in the middle of an install: only that sibling of
 /// the port folder, and only when it carries our mark.
@@ -369,6 +382,26 @@ pub fn clean_staged(dest: &Path) {
         let _ = std::fs::remove_dir_all(&staged);
     }
 }
+/// Names the launcher gives to the copies of a port folder kept beside it.
+pub const BESIDE: &[&str] = &["old", "old-prev", "new", "swap", "trash"];
+
+/// Power lost between the two renames of a swap: the port folder is gone and the one in use waits
+/// beside it. Puts it back, so the recorded version matches. Only with proof of a swap: `<port>.swap`,
+/// or a finished `<port>.new` (without our mark). A folder the person deleted never comes back.
+pub fn recover(dest: &Path) {
+    if dest.exists() {
+        return;
+    }
+    let beside = |s: &str| Some(sibling(dest, s)).filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !is_link(&m)));
+    let finished = beside("new").is_some_and(|n| !n.join(STAGING).exists());
+    let used = beside("swap").or_else(|| finished.then(|| beside("old").or_else(|| beside("trash"))).flatten());
+    if used.is_some_and(|u| std::fs::rename(u, dest).is_ok()) {
+        if let (None, Some(prev)) = (beside("old"), beside("old-prev")) {
+            let _ = std::fs::rename(prev, sibling(dest, "old"));
+        }
+    }
+}
+
 const KEEP_EXT: &[&str] = &["ini", "cfg", "toml", "yaml", "yml", "sav", "txt"];
 pub const KEEP_DIRS: &[&str] = &["mods", "data", "saves", "save", "savedata"];
 
@@ -376,6 +409,8 @@ fn user_file(rel: &str, keep_dirs: &[String]) -> bool {
     let rel = rel.to_ascii_lowercase();
     let ext = rel.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     KEEP_EXT.contains(&ext)
+        // The 6M the person put in the port: never dropped or swapped for an older copy.
+        || crate::sixm_port::ours(rel.rsplit('/').next().unwrap_or(&rel))
         || KEEP_DIRS.iter().map(|d| d.to_string()).chain(keep_dirs.iter().map(|d| d.replace('\\', "/").to_ascii_lowercase())).any(|d| rel.starts_with(&format!("{d}/")))
 }
 
@@ -409,6 +444,11 @@ fn read_record(dir: &Path) -> Option<Record> {
             })
             .collect(),
     )
+}
+
+/// The author's files of an install, as listed in `dir` (lowercase, `/`); empty for old installs.
+pub fn recorded_files(dir: &Path) -> std::collections::HashSet<String> {
+    read_record(dir).map(|r| r.into_keys().collect()).unwrap_or_default()
 }
 
 fn binary(rel: &str) -> bool {
@@ -483,9 +523,29 @@ fn carry(from: &Path, to: &Path, clean_dirs: &[String], keep_dirs: &[String], ex
                 std::fs::create_dir_all(parent).map_err(|e| io_message(&e))?;
             }
             std::fs::copy(&src, &dst).map_err(|e| io_message(&e))?;
+            // A mod is on or off, never both: the state in use wins over the one in the other version.
+            let twin = match moved.strip_suffix(crate::mods::OFF) {
+                Some(on) => on.to_string(),
+                None => format!("{moved}{}", crate::mods::OFF),
+            };
+            let _ = std::fs::remove_file(to.join(twin));
         }
     }
     Ok(())
+}
+
+/// Bytes of the port folder that an update copies over again: everything but what the author shipped.
+pub fn carried_size(dir: &Path) -> u64 {
+    let author = recorded_files(dir);
+    crate::space::walk(dir).iter().filter(|(rel, _)| !author.contains(&rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase())).map(|(_, m)| m.len()).sum()
+}
+
+/// Deletes a folder of ours whole or not at all from the outside: first renamed aside, so a file held
+/// by a program stops it before anything goes.
+pub fn discard(dir: &Path, trash: &Path) -> Result<(), String> {
+    remove_dir(trash)?;
+    rename(dir, trash).map_err(|e| swap_message(&e))?;
+    remove_dir(trash)
 }
 
 fn sibling(dir: &Path, suffix: &str) -> PathBuf {
@@ -594,7 +654,7 @@ pub fn rollback_exe(dest_dir: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn is_link(meta: &std::fs::Metadata) -> bool {
+pub fn is_link(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -642,15 +702,13 @@ pub fn uninstall_target(game_dir: &Path, subdir: &str, exe: &str, ours: &[PathBu
 /// in-between names of a swap). The folder is first renamed aside, so a file held by a program
 /// stops it before anything is deleted.
 pub fn remove_port(dir: &Path) -> Result<(), String> {
-    let trash = sibling(dir, "trash");
-    for leftover in ["old", "old-prev", "new", "swap", "trash"].map(|s| sibling(dir, s)) {
+    for leftover in BESIDE.iter().map(|s| sibling(dir, s)) {
         // A link with one of our names is not ours: left as it is.
         if std::fs::symlink_metadata(&leftover).is_ok_and(|m| !is_link(&m)) {
             remove_dir(&leftover)?;
         }
     }
-    rename(dir, &trash).map_err(|e| swap_message(&e))?;
-    remove_dir(&trash)
+    discard(dir, &sibling(dir, "trash"))
 }
 
 pub fn has_previous(dest_dir: &Path, exe_only: Option<&str>) -> bool {
@@ -822,6 +880,85 @@ mod tests {
         if locked.is_err() {
             assert_eq!(read(&dest.join("p.exe")), "v1");
             assert!(!dir.path().join("p.new").exists());
+        }
+    }
+
+    #[test]
+    fn a_swap_cut_by_a_power_loss_is_undone_at_the_next_start() {
+        let put = |root: &Path, names: &[&str]| {
+            for n in names {
+                std::fs::create_dir_all(root.join(n)).unwrap();
+                std::fs::write(root.join(n).join("who"), n).unwrap();
+            }
+        };
+        // What is beside the missing port folder, and which one must come back.
+        for (left, back) in [
+            (&["p.new", "p.old", "p.old-prev"][..], Some("p.old")),
+            (&["p.swap", "p.old"][..], Some("p.swap")),
+            (&["p.new", "p.trash"][..], Some("p.trash")),
+            (&["p.old"][..], None),
+            (&["p.trash"][..], None),
+            (&["p.new"][..], None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            put(dir.path(), left);
+            recover(&dir.path().join("p"));
+            assert_eq!(std::fs::read_to_string(dir.path().join("p/who")).ok().as_deref(), back, "{left:?}");
+            if left.contains(&"p.old-prev") {
+                assert_eq!(std::fs::read_to_string(dir.path().join("p.old/who")).unwrap(), "p.old-prev");
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), &["p", "p.old", "p.new"]);
+        recover(&dir.path().join("p"));
+        assert_eq!(std::fs::read_to_string(dir.path().join("p/who")).unwrap(), "p", "a port in place is never replaced");
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), &["p.old", "p.new"]);
+        std::fs::write(dir.path().join("p.new").join(STAGING), b"").unwrap();
+        recover(&dir.path().join("p"));
+        assert!(!dir.path().join("p").exists(), "an unfinished install is no proof of a swap");
+    }
+
+    #[test]
+    fn going_back_keeps_a_mod_off_or_on_as_it_is_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let (now, old) = (dir.path().join("p"), dir.path().join("p.old"));
+        for (root, files) in [(&now, ["mods/a.asi.off", "mods/b.asi"]), (&old, ["mods/a.asi", "mods/b.asi.off"])] {
+            std::fs::create_dir_all(root.join("mods")).unwrap();
+            for f in files {
+                std::fs::write(root.join(f), b"m").unwrap();
+            }
+        }
+        rollback_dir(&now, &[], &[], "p.exe").unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(now.join("mods")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["a.asi.off", "b.asi"]);
+        assert_eq!(carried_size(&now), 2);
+    }
+
+    #[test]
+    fn update_and_rollback_keep_the_6m_put_in_the_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let (zip, dest) = (dir.path().join("p.zip"), dir.path().join("port"));
+        let exe = ["larp.exe".to_string()];
+        let install = |body: &[u8]| {
+            make_zip(&zip, &[("bin/larp.exe", body)]);
+            install_zip(&zip, &dest, &exe, &[], &[], true).unwrap();
+        };
+        install(b"v1");
+        let files = ["bin/mods/sixm.dll", "bin/mods/sixm_host.dll", "bin/mods/.sixm-launcher-state.json", "bin/mods/.imagic-6m.json"];
+        std::fs::create_dir_all(dest.join("bin/mods")).unwrap();
+        for f in files {
+            std::fs::write(dest.join(f), "old").unwrap();
+        }
+        install(b"v2");
+        for f in files {
+            std::fs::write(dest.join(f), "new").unwrap();
+        }
+        // The kept version has its own older copy: going back brings the newer one.
+        rollback_dir(&dest, &[], &[], "bin/larp.exe").unwrap();
+        for f in files {
+            assert_eq!(read(&dest.join(f)), "new", "{f}");
         }
     }
 

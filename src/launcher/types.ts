@@ -71,6 +71,38 @@ export interface Settings {
     autoUpdate: boolean | null;
     following: string[];
     seenTags: Record<string, string>;
+    updateNotes: Record<string, { tag: string; notes: string }>;
+}
+
+export interface SaveSource {
+    id: string;
+    names: string[];
+    dir: string;
+    newest: number;
+    size: number;
+    sameFormat: boolean;
+}
+
+export interface SaveSources {
+    dir: string | null;
+    hasSaves: boolean;
+    sources: SaveSource[];
+}
+
+export interface FoundPort {
+    path: string;
+    dest: string;
+    inPlace: boolean;
+    exe: string;
+    size: number;
+    files: number;
+}
+
+export interface DiskUsage {
+    ports: { id: string; name: string; current: number; previous: number }[];
+    backups: number;
+    downloads: number;
+    disks: { name: string; free: number }[];
 }
 
 export interface System {
@@ -122,6 +154,8 @@ export interface Port {
     note: string;
     runtimes: string[];
     modsDir: string | null;
+    sixm?: 'works' | 'fails';
+    sixmNote?: string;
 }
 
 export interface ManifestView {
@@ -189,7 +223,7 @@ export interface VersionItem {
 
 export interface Progress {
     id: string;
-    phase: 'baixando' | 'conferindo' | 'instalando' | 'removendo' | 'pronto';
+    phase: 'baixando' | 'conferindo' | 'instalando' | 'copiando' | 'removendo' | 'pronto';
     done: number;
     total: number | null;
 }
@@ -261,6 +295,15 @@ export interface SixmView {
     gameDir: boolean;
 }
 
+export interface SixmPortView {
+    status: 'noEngine' | 'noLoader' | 'absent' | 'incomplete' | 'installed';
+    build: number | null;
+    removable: boolean;
+    shared: string | null;
+    onlyFrom6m: boolean;
+    problem: string | null;
+}
+
 export interface ModWorks {
     build: string;
     name: string;
@@ -291,7 +334,10 @@ export interface ModsView {
     pick: string | null;
     mods: Mod[];
     installable: { id: string; repo: string; asset: string; note: string; host?: string }[];
-    installs: Record<string, { tag: string; file: string; sha256: string | null; off: boolean }>;
+    installs: Record<
+        string,
+        { tag: string; file: string; sha256: string | null; off: boolean; extra: string[]; fromPc: string | null }
+    >;
     /** `fits`: the catalog mods this port can load (Yotikz loads only .dll). */
     ports: { id: string; name: string; fits: string[] }[];
 }
@@ -458,6 +504,40 @@ export interface PortMod {
     file: string;
     off: boolean;
     compat: Compat;
+    fromPc: boolean;
+    files: number;
+}
+
+export interface ShortcutInfo {
+    exe: string;
+    args: string;
+}
+
+export interface PickedMod {
+    file: string;
+    ports: { id: string; name: string }[];
+}
+
+export interface LocalPreview {
+    name: string;
+    files: { dest: string; replaces: boolean; keeps: boolean }[];
+    leftOut: string[];
+}
+
+export interface LocalInstalled {
+    name: string;
+    kept: string[];
+}
+
+export type Undo =
+    | { do: 'rollback' }
+    | { do: 'install'; tag: string }
+    | { do: 'mod'; id: string; on: boolean }
+    | { do: 'option'; key: string; value: string | null };
+
+export interface SinceView {
+    changes: { text: string; button: string | null; undo: Undo | null }[];
+    offerNoMods: boolean;
 }
 
 export interface PortModsView {

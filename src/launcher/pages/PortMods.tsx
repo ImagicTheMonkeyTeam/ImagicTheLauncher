@@ -3,10 +3,11 @@ import { Button } from '@/components/Button';
 import { Modal } from '@/components/Modal';
 import { Note } from '@/components/Note';
 import { SectionTitle } from '@/components/SectionTitle';
+import { Tag } from '@/components/Tag';
 import { Toggle } from '@/components/Toggle';
 import pkg from '@/icons/package.svg?raw';
 import { compatText, compatTone } from '@/launcher/compat';
-import { busy, launching, launchPort, playing, pushBanner, setPage } from '@/launcher/store';
+import { busy, launching, launchPort, playing, portEdited, pushBanner, setPage } from '@/launcher/store';
 import type { PortModsView } from '@/launcher/types';
 import { call, reason, settled } from '@/lib/api';
 
@@ -16,7 +17,7 @@ export function PortMods(props: { id: string; name: string; onRepair: () => void
         () => props.id,
         (id) => call<PortModsView>('port_mods', { id })
     );
-    createEffect(on(playing, () => refetch(), { defer: true }));
+    createEffect(on([playing, portEdited], () => refetch(), { defer: true }));
     // Um por vez: um segundo clique antes da resposta mandaria o estado antigo de novo.
     const [toggling, setToggling] = createSignal(false);
     const locked = () => !!playing() || busy() || toggling();
@@ -78,14 +79,23 @@ export function PortMods(props: { id: string; name: string; onRepair: () => void
                                         <span class="flex min-w-0 flex-1 flex-col gap-0.5">
                                             <span class="truncate">
                                                 <b class="text-strong">{m.name}</b>
-                                                <span class="ml-2 text-xs text-soft">{m.tag}</span>
+                                                <Show
+                                                    when={m.fromPc}
+                                                    fallback={<span class="ml-2 text-xs text-soft">{m.tag}</span>}
+                                                >
+                                                    <span class="ml-2">
+                                                        <Tag tone="plain">do PC</Tag>
+                                                    </span>
+                                                </Show>
                                                 <Show when={m.off}>
                                                     <span class="ml-2 text-xs text-soft">desligado</span>
                                                 </Show>
                                             </span>
-                                            <span class={`text-xs ${compatTone(m.compat)}`}>
-                                                {compatText(m.compat, props.name)}
-                                            </span>
+                                            <Show when={!m.fromPc}>
+                                                <span class={`text-xs ${compatTone(m.compat)}`}>
+                                                    {compatText(m.compat, props.name)}
+                                                </span>
+                                            </Show>
                                         </span>
                                         <Toggle
                                             label={`Ligar ${m.name}`}
@@ -101,7 +111,7 @@ export function PortMods(props: { id: string; name: string; onRepair: () => void
                     <Show when={v().parked}>
                         <Note>Os mods estão guardados por uma partida sem mods. Voltam quando o jogo fechar.</Note>
                     </Show>
-                    <Show when={!v().parked && v().files > v().mods.length}>
+                    <Show when={!v().parked && v().files > v().mods.reduce((n, m) => n + m.files, 0)}>
                         <Note>
                             A pasta mods tem {v().files} arquivos. Ligar e desligar vale só para os que o launcher
                             instalou; Jogar sem mods guarda a pasta inteira durante a partida.

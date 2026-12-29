@@ -125,6 +125,32 @@ pub struct PcFacts {
     pub rebar: Option<bool>,
     pub tdr_delay: Option<u32>,
     pub tdr_level: Option<u32>,
+    /// `HwSchMode`: 2 = hardware GPU scheduling on, 1 = off; `None` = never set.
+    pub hags: Option<u32>,
+    pub memory: Option<Memory>,
+    pub game_disk: Option<Disk>,
+    pub system_disk: Option<Disk>,
+    /// Most RAM one of the ports (the installed ones, else all of our list) asks for, per PortWatch.
+    pub need: Option<(f64, String)>,
+    /// Size of the largest port package installed.
+    pub package: Option<u64>,
+}
+
+/// Bytes. `commit` is what Windows can promise to programs: RAM plus page file.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Memory {
+    pub ram: u64,
+    pub ram_free: u64,
+    pub commit: u64,
+    pub commit_free: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Disk {
+    pub letter: char,
+    /// Has a seek penalty: a spinning disk. `None` = the drive does not say.
+    pub hdd: Option<bool>,
+    pub free: Option<u64>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -190,8 +216,138 @@ pub fn checks(f: &PcFacts) -> Vec<Check> {
         (Some(v), Some(gpu)) => check("Driver de vídeo", format!("{gpu} · {}", driver_text(v, f.vendor)), Status::Info, "Driver antigo é a causa mais comum de falha ao abrir. Atualize pelo app ou site do fabricante da placa."),
         _ => check("Driver de vídeo", "não identificado".into(), Status::Info, "Instale o driver do fabricante da placa."),
     });
+    out.push(check(
+        "Agendamento de GPU por hardware",
+        match f.hags {
+            Some(2) => "ligado",
+            Some(1) => "desligado",
+            _ => "padrão do driver",
+        }
+        .into(),
+        Status::Info,
+        "Só informação. Para mudar: Configurações do Windows > Sistema > Tela > Gráficos; depois reinicie o PC.",
+    ));
+    if let Some(m) = f.memory {
+        out.extend(memory_checks(m, f.need.as_ref()));
+    }
+    out.extend(disk_checks(f));
     out
 }
+
+fn gb(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / GB).replace('.', ",")
+}
+
+const PAGEFILE: &str = "Em Configurações avançadas do sistema > Desempenho > Avançado > Memória virtual, deixe o Windows gerenciar o arquivo de paginação e reinicie.";
+
+fn memory_checks(m: Memory, need: Option<&(f64, String)>) -> [Check; 2] {
+    let check = |label, value: String, status, help: String| Check { label, value, status, help };
+    let pagefile = m.commit.saturating_sub(m.ram);
+    let value = format!("{} ({} de RAM + {} de paginação)", gb(m.commit), gb(m.ram), gb(pagefile));
+    // Windows shows 16 GB as 15.9: the whole number the person knows is the one compared.
+    let short = need.filter(|(need, _)| (m.commit as f64 / GB).round() < *need);
+    let total = if pagefile < 1 << 30 {
+        check("Memória total", value, Status::Warn, format!("O arquivo de paginação está desligado ou quase: quando a RAM acaba, o jogo fecha. {PAGEFILE}"))
+    } else if let Some((need, port)) = short {
+        check("Memória total", value, Status::Warn, format!("Pouca para o {port}, que pede {need} GB de RAM. {PAGEFILE} Se o Windows já gerencia, ele cresce até onde o disco do sistema deixar: libere espaço nele."))
+    } else {
+        let help = need.map_or_else(|| "Sem o número do PortWatch agora, não há com o que comparar.".into(), |(need, port)| format!("Cobre os {need} GB de RAM que o {port} pede."));
+        check("Memória total", value, Status::Ok, help)
+    };
+    let free = check(
+        "Memória livre agora",
+        format!("{} de RAM; {} contando a paginação", gb(m.ram_free), gb(m.commit_free)),
+        Status::Info,
+        "Antes de jogar, feche navegador e outros programas pesados.".into(),
+    );
+    [total, free]
+}
+
+fn disk_checks(f: &PcFacts) -> Vec<Check> {
+    let mut out = vec![];
+    let check = |label, value: String, status, help: String| Check { label, value, status, help };
+    if let Some(d) = &f.game_disk {
+        out.push(match d.hdd {
+            Some(true) => check("Disco do jogo", format!("{}: é um HD", d.letter), Status::Warn, "Em HD o jogo carrega devagar e engasga. Mova a pasta do jogo para um SSD e escolha a nova pasta em Configurações.".into()),
+            Some(false) => check("Disco do jogo", format!("{}: é um SSD", d.letter), Status::Ok, String::new()),
+            None => check("Disco do jogo", format!("{}: o Windows não informa o tipo", d.letter), Status::Info, String::new()),
+        });
+        if let Some(free) = d.free {
+            // An update holds the downloaded package and the new files beside the version kept: twice the package at least.
+            let short = f.package.filter(|p| free < p.saturating_mul(2));
+            out.push(match short {
+                Some(p) => check("Espaço no disco do jogo", format!("{} livres em {}:", gb(free), d.letter), Status::Warn, format!("Atualizar o maior port instalado precisa de pelo menos {}. Libere espaço em Configurações do Windows > Sistema > Armazenamento.", gb(p.saturating_mul(2)))),
+                None => check("Espaço no disco do jogo", format!("{} livres em {}:", gb(free), d.letter), Status::Info, "Para liberar: Configurações do Windows > Sistema > Armazenamento.".into()),
+            });
+        }
+    }
+    if let Some(Disk { letter, free: Some(free), .. }) = &f.system_disk {
+        if f.game_disk.as_ref().is_none_or(|g| g.letter != *letter) {
+            out.push(check("Espaço no disco do sistema", format!("{} livres em {letter}:", gb(*free)), Status::Info, "É onde o arquivo de paginação cresce. Para liberar: Configurações do Windows > Sistema > Armazenamento.".into()));
+        }
+    }
+    out
+}
+
+/// Drive letter of a path ("E:\\Jogos" is E); network and other paths have none.
+fn drive_of(path: &std::path::Path) -> Option<char> {
+    let text = path.to_str()?;
+    let mut chars = text.chars();
+    let letter = chars.next()?.to_ascii_uppercase();
+    (letter.is_ascii_alphabetic() && chars.next() == Some(':')).then_some(letter)
+}
+
+/// Memory and the disks of the game and of Windows. Read only: the drive is opened with no access
+/// rights, which is enough to ask what it is and needs no administrator.
+#[cfg(windows)]
+pub fn resources(f: &mut PcFacts, game_dir: Option<&std::path::Path>) {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut memory = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    if unsafe { GlobalMemoryStatusEx(&mut memory) }.is_ok() {
+        f.memory = Some(Memory { ram: memory.ullTotalPhys, ram_free: memory.ullAvailPhys, commit: memory.ullTotalPageFile, commit_free: memory.ullAvailPageFile });
+    }
+    f.game_disk = game_dir.and_then(drive_of).map(disk);
+    f.system_disk = std::env::var_os("SystemDrive").and_then(|d| drive_of(std::path::Path::new(&d))).map(disk);
+}
+
+#[cfg(windows)]
+fn disk(letter: char) -> Disk {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Storage::FileSystem::{CreateFileW, GetDiskFreeSpaceExW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows::Win32::System::Ioctl::{PropertyStandardQuery, StorageDeviceSeekPenaltyProperty, DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_PROPERTY_QUERY};
+    use windows::Win32::System::IO::DeviceIoControl;
+    let mut disk = Disk { letter, hdd: None, free: None };
+    unsafe {
+        let mut free = 0u64;
+        if GetDiskFreeSpaceExW(&HSTRING::from(format!("{letter}:\\")), Some(&mut free), None, None).is_ok() {
+            disk.free = Some(free);
+        }
+        let volume = HSTRING::from(format!("\\\\.\\{letter}:"));
+        let Ok(handle) = CreateFileW(&volume, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) else { return disk };
+        let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceSeekPenaltyProperty, QueryType: PropertyStandardQuery, ..Default::default() };
+        let mut answer = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+        let mut got = 0u32;
+        let asked = DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some((&query as *const STORAGE_PROPERTY_QUERY).cast()),
+            std::mem::size_of_val(&query) as u32,
+            Some((&mut answer as *mut DEVICE_SEEK_PENALTY_DESCRIPTOR).cast()),
+            std::mem::size_of_val(&answer) as u32,
+            Some(&mut got),
+            None,
+        );
+        if asked.is_ok() && got as usize >= std::mem::size_of_val(&answer) {
+            disk.hdd = Some(answer.IncursSeekPenalty != 0);
+        }
+        let _ = CloseHandle(handle);
+    }
+    disk
+}
+
+#[cfg(not(windows))]
+pub fn resources(_: &mut PcFacts, _: Option<&std::path::Path>) {}
 
 #[cfg(windows)]
 fn reg_dword(key: windows::core::PCWSTR, value: windows::core::PCWSTR) -> Option<u32> {
@@ -214,6 +370,7 @@ pub fn facts() -> PcFacts {
         build: reg_string(w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), w!("CurrentBuild")).and_then(|b| b.parse().ok()),
         tdr_delay: reg_dword(w!("SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers"), w!("TdrDelay")),
         tdr_level: reg_dword(w!("SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers"), w!("TdrLevel")),
+        hags: reg_dword(w!("SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers"), w!("HwSchMode")),
         ..Default::default()
     };
     unsafe {
@@ -272,8 +429,37 @@ mod tests {
     #[test]
     fn detect_does_not_panic() {
         let _ = detect();
-        let f = facts();
-        assert_eq!(checks(&f).len(), 5);
+        let mut f = facts();
+        resources(&mut f, Some(&std::env::temp_dir()));
+        assert!(f.memory.is_some_and(|m| m.commit >= m.ram / 2) && f.game_disk.as_ref().is_some_and(|d| d.free.is_some()));
+        assert!(checks(&f).len() >= 9);
+    }
+
+    #[test]
+    fn memory_and_disk_warnings_need_a_reference() {
+        let g = 1u64 << 30;
+        let base = PcFacts {
+            memory: Some(Memory { ram: 16 * g - g / 8, ram_free: 8 * g, commit: 24 * g, commit_free: 12 * g }),
+            game_disk: Some(Disk { letter: 'D', hdd: Some(false), free: Some(10 * g) }),
+            system_disk: Some(Disk { letter: 'C', hdd: Some(false), free: Some(50 * g) }),
+            need: Some((18.0, "VODKA".into())),
+            package: Some(g),
+            ..Default::default()
+        };
+        let by = |f: &PcFacts, label: &str| checks(f).into_iter().find(|c| c.label == label).unwrap();
+        assert_eq!(by(&base, "Memória total").status, Status::Ok);
+        assert_eq!(by(&base, "Disco do jogo").status, Status::Ok);
+        assert_eq!(by(&base, "Espaço no disco do jogo").status, Status::Info);
+        assert_eq!(by(&base, "Espaço no disco do sistema").value, "50,0 GB livres em C:");
+        let small = PcFacts { memory: Some(Memory { commit: 17 * g, ..base.memory.unwrap() }), ..base.clone() };
+        assert!(by(&small, "Memória total").help.starts_with("Pouca para o VODKA, que pede 18 GB"));
+        let none = PcFacts { memory: Some(Memory { commit: 16 * g, ..base.memory.unwrap() }), need: None, ..base.clone() };
+        assert!(by(&none, "Memória total").help.contains("desligado"));
+        let full = PcFacts { game_disk: Some(Disk { letter: 'C', hdd: Some(true), free: Some(g) }), ..base };
+        assert_eq!((by(&full, "Disco do jogo").status, by(&full, "Espaço no disco do jogo").status), (Status::Warn, Status::Warn));
+        assert!(!checks(&full).iter().any(|c| c.label == "Espaço no disco do sistema"), "same disk, said once");
+        assert_eq!(drive_of(std::path::Path::new("e:\\x")), Some('E'));
+        assert_eq!(drive_of(std::path::Path::new("\\\\server\\x")), None);
     }
 
     #[test]
@@ -302,6 +488,7 @@ mod tests {
             rebar: Some(true),
             tdr_delay: None,
             tdr_level: None,
+            ..Default::default()
         };
         let c = checks(&good);
         assert!(c[..3].iter().all(|x| x.status == Status::Ok), "{c:?}");
@@ -310,7 +497,7 @@ mod tests {
         assert_eq!(c[4].value, "RTX 4070 · 591.44 (32.0.15.9144)");
         let old = PcFacts { build: Some(19045), feature_level: Some((11, 1)), rebar: Some(false), tdr_delay: Some(10), tdr_level: Some(0), ..good.clone() };
         let c = checks(&old);
-        assert_eq!(c.iter().map(|x| x.status.clone()).collect::<Vec<_>>(), [Status::Warn, Status::Bad, Status::Warn, Status::Warn, Status::Info]);
+        assert_eq!(c.iter().map(|x| x.status.clone()).collect::<Vec<_>>(), [Status::Warn, Status::Bad, Status::Warn, Status::Warn, Status::Info, Status::Info]);
         assert!(c[0].help.contains("D3D12Core.dll") && c[1].value == "nível 11_1");
         let none = checks(&PcFacts { build: Some(17763), ..Default::default() });
         assert_eq!((none[0].status.clone(), none[1].value.as_str(), none[2].status.clone()), (Status::Bad, "indisponível", Status::Info));

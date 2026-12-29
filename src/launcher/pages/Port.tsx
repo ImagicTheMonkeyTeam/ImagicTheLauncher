@@ -30,18 +30,22 @@ import lock from '@/icons/security-lock.svg?raw';
 import star from '@/icons/star.svg?raw';
 import toolbox from '@/icons/toolbox.svg?raw';
 import { Markdown } from '@/launcher/Markdown';
+import { Adopt } from '@/launcher/pages/Adopt';
 import { EstimateCard, HowItRuns } from '@/launcher/pages/HowItRuns';
 import { LaunchOptions } from '@/launcher/pages/Options';
 import { PortMods } from '@/launcher/pages/PortMods';
 import { BURST, features, fpsRange, HELD, scoreText, worksText } from '@/launcher/pages/Ranking';
 import { Saves } from '@/launcher/pages/Saves';
 import { LastExit, PortLog, Sessions } from '@/launcher/pages/Session';
+import { Shortcut } from '@/launcher/pages/Shortcut';
+import { SixmPort } from '@/launcher/pages/SixmPort';
 import {
     boot,
     busy,
     cancelInstall,
     cancelling,
     catalog,
+    exeChanged,
     following,
     installPort,
     installRuntimes,
@@ -49,6 +53,7 @@ import {
     labOn,
     launching,
     launchPort,
+    markNotesSeen,
     playing,
     progress,
     pushBanner,
@@ -57,9 +62,12 @@ import {
     runtimeIsDone,
     runtimeLog,
     runtimeProgress,
+    setExeChanged,
+    setNotesOpen,
     setPage,
     stopPort,
     toggleFollow,
+    UNKNOWN_TAG,
     uninstallPort
 } from '@/launcher/store';
 import type {
@@ -231,6 +239,7 @@ const PHASE = {
     baixando: 'Baixando',
     conferindo: 'Conferindo',
     instalando: 'Instalando',
+    copiando: 'Copiando',
     removendo: 'Desinstalando',
     pronto: 'Pronto'
 };
@@ -521,6 +530,7 @@ export function PortPage(props: { id: string }) {
                     {(v) => (
                         <div class="-mx-2 -mt-2 flex min-h-0 flex-1 gap-6 overflow-y-auto px-2 pt-2 pb-6">
                             <div class="flex min-w-0 flex-1 flex-col gap-5">
+                                <NewVersion id={props.id} />
                                 <LastExit id={props.id} />
                                 {info()}
                                 <Show when={installing()}>
@@ -528,7 +538,7 @@ export function PortPage(props: { id: string }) {
                                         <div class="flex flex-col gap-2 rounded-card p-4 panel">
                                             <div class="flex justify-between text-sm">
                                                 <span class="font-semibold text-strong">{PHASE[p().phase]}</span>
-                                                <Show when={p().phase === 'baixando' && p().done > 0}>
+                                                <Show when={p().done > 0}>
                                                     <span class="text-soft tabular-nums">
                                                         {megabytes(p().done)}
                                                         <Show when={p().total}>{(t) => ` de ${megabytes(t())}`}</Show>
@@ -684,6 +694,8 @@ export function PortPage(props: { id: string }) {
                                 <Runtimes view={v()} onDone={refetch} />
                                 <LaunchOptions id={props.id} />
                                 <Show when={v().installedPresent}>
+                                    <Shortcut id={props.id} name={v().port.name} />
+                                    <SixmPort port={v().port} tag={v().install?.tag ?? ''} />
                                     <PortMods id={props.id} name={v().port.name} onRepair={repair} />
                                     <Saves id={props.id} name={v().port.name} />
                                     <Sessions id={props.id} />
@@ -720,6 +732,30 @@ export function PortPage(props: { id: string }) {
                 {(v) => <Versions view={v()} onClose={() => setVersions(false)} onChoose={(tag) => run(tag)} />}
             </Show>
         </section>
+    );
+}
+
+/** Quiet notice after an update, until the notes are opened or dismissed. */
+function NewVersion(props: { id: string }) {
+    const notes = () => {
+        const n = boot()?.settings.updateNotes[props.id];
+        return n && n.tag === installsHere()[props.id]?.tag ? n : null;
+    };
+    return (
+        <Show when={notes()}>
+            {(n) => (
+                <div class="flex shrink-0 items-center gap-3 rounded-card p-4 text-sm panel">
+                    <Glyph svg={check} class="size-5 shrink-0 text-ok" />
+                    <span class="flex-1">Atualizado para {n().tag}.</span>
+                    <Button kind="outline" onClick={() => setNotesOpen([props.id])}>
+                        O que mudou
+                    </Button>
+                    <Button kind="outline" onClick={() => markNotesSeen([props.id])}>
+                        Dispensar
+                    </Button>
+                </div>
+            )}
+        </Show>
     );
 }
 
@@ -853,21 +889,33 @@ function Actions(props: {
     const r = () => props.view.resolution;
     const ready = () => (r().kind === 'ready' ? (r() as Extract<Resolution, { kind: 'ready' }>) : null);
     const installed = () => props.view.installedPresent;
-    const outdated = () => installed() && ready() && !props.view.pinned && ready()?.tag !== props.view.install?.tag;
+    const unknown = () => installed() && props.view.install?.tag === UNKNOWN_TAG;
+    const outdated = () =>
+        installed() && !unknown() && ready() && !props.view.pinned && ready()?.tag !== props.view.install?.tag;
     const disabled = () => busy() || !!playing() || !!props.blocked;
     const noGame = () => !boot()?.settings.gameDir;
     const [changed, setChanged] = createSignal<string | null>(null);
+    let cleanPlay = false;
+    createEffect(() => {
+        const asked = exeChanged();
+        if (asked?.id !== id()) return;
+        cleanPlay = asked.noMods;
+        setChanged(asked.text);
+        setExeChanged(null);
+    });
     const [stopping, setStopping] = createSignal(false);
     const [ending, setEnding] = createSignal(false);
-    const [removing, setRemoving] = createSignal<{ dir: string; savesInside: boolean } | null>(null);
+    const [removing, setRemoving] = createSignal<{ dir: string; savesInside: boolean; savesKnown: boolean } | null>(
+        null
+    );
     // The backend runs every check first: a refusal shows before the dialog opens.
     const askUninstall = () =>
-        call<{ dir: string; savesInside: boolean }>('port_uninstall', { id: id(), dry: true })
+        call<{ dir: string; savesInside: boolean; savesKnown: boolean }>('port_uninstall', { id: id(), dry: true })
             .then(setRemoving)
             .catch((error) => pushBanner({ id: `port-result:${id()}`, tone: 'danger', text: reason(error) }));
     const play = async (force = false) => {
         setChanged(null);
-        setChanged(await launchPort(id(), force));
+        setChanged(await launchPort(id(), force, cleanPlay));
     };
 
     return (
@@ -878,7 +926,7 @@ function Actions(props: {
                     disabled={disabled()}
                     title={
                         props.view.rollback
-                            ? `Volta para a ${props.view.rollback}, guardada no PC: sem baixar de novo.`
+                            ? `Volta para a ${props.view.rollback === UNKNOWN_TAG ? 'versão que você já tinha' : props.view.rollback}, guardada no PC: sem baixar de novo.`
                             : `Baixa de novo a ${props.view.install?.previous}.`
                     }
                     onClick={() => (props.view.rollback ? props.rollback() : props.run(props.view.install?.previous))}
@@ -913,6 +961,19 @@ function Actions(props: {
                     Desinstalar
                 </Button>
             </Show>
+            <Show when={unknown() && playing() !== id()}>
+                <Button
+                    kind="outline"
+                    disabled={disabled() || !ready()}
+                    title="Baixa a versão oficial. A pasta que você tem fica guardada para voltar."
+                    onClick={() => props.run(null)}
+                >
+                    Instalar a oficial
+                </Button>
+            </Show>
+            <Show when={!installed() && props.view.port.exe.length}>
+                <Adopt id={id()} name={props.view.port.name} disabled={disabled() || noGame()} />
+            </Show>
             <Switch>
                 <Match when={playing() === id()}>
                     <Button kind="danger" disabled={ending()} onClick={() => setStopping(true)}>
@@ -925,7 +986,14 @@ function Actions(props: {
                     </Button>
                 </Match>
                 <Match when={installed()}>
-                    <Button disabled={disabled()} title={props.blocked ?? undefined} onClick={() => play()}>
+                    <Button
+                        disabled={disabled()}
+                        title={props.blocked ?? undefined}
+                        onClick={() => {
+                            cleanPlay = false;
+                            play();
+                        }}
+                    >
                         {launching() === id() ? 'Abrindo…' : 'Jogar'}
                     </Button>
                 </Match>
@@ -961,7 +1029,11 @@ function Actions(props: {
                         }
                     >
                         <p>{text()}</p>
-                        <p>Reparar baixa a mesma versão ({props.view.install?.tag}) e confere o SHA-256.</p>
+                        <p>
+                            {unknown()
+                                ? 'Reparar baixa a versão oficial e confere o SHA-256. A pasta de agora fica guardada.'
+                                : `Reparar baixa a mesma versão (${props.view.install?.tag}) e confere o SHA-256.`}
+                        </p>
                     </Modal>
                 )}
             </Show>
@@ -1025,10 +1097,13 @@ function Actions(props: {
                         </div>
                         <p>
                             {plan().savesInside
-                                ? 'Os saves deste port ficam dentro dessa pasta: antes de apagar, o launcher faz um backup deles.'
-                                : 'Os saves ficam fora da pasta do port e continuam no PC.'}{' '}
-                            Os backups de saves continuam guardados e voltam a aparecer em Saves se você instalar de
-                            novo.
+                                ? 'Há saves dentro dessa pasta: antes de apagar, o launcher faz um backup deles.'
+                                : plan().savesKnown
+                                  ? 'Os saves ficam fora da pasta do port e continuam no PC.'
+                                  : 'Não sabemos onde este port guarda os saves e não achamos nenhum nessa pasta. Se você tem progresso nele, copie antes.'}{' '}
+                            {plan().savesKnown
+                                ? 'Os backups de saves continuam guardados e voltam a aparecer em Saves se você instalar de novo.'
+                                : 'Os backups ficam em %APPDATA%\\ImagicTheLauncher\\backups.'}
                         </p>
                     </Modal>
                 )}

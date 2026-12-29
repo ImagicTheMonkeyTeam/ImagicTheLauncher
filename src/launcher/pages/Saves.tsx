@@ -4,8 +4,9 @@ import { Modal } from '@/components/Modal';
 import { Note } from '@/components/Note';
 import { SectionTitle } from '@/components/SectionTitle';
 import shield from '@/icons/shield.svg?raw';
+import { TransferSaves } from '@/launcher/pages/TransferSaves';
 import { busy as anyBusy, playing, pushBanner } from '@/launcher/store';
-import type { SaveBackup, SavesView } from '@/launcher/types';
+import type { SaveBackup, SaveSource, SaveSources, SavesView } from '@/launcher/types';
 import { call, reason, settled } from '@/lib/api';
 import { megabytes } from '@/lib/format';
 
@@ -15,7 +16,8 @@ const REASON: Record<string, string> = {
     manual: 'Feito por você',
     restaurar: 'Antes de restaurar',
     desinstalar: 'Antes de desinstalar',
-    importado: 'Importado'
+    importado: 'Importado',
+    trazer: 'Antes de trazer de outro port'
 };
 
 const when = (seconds: number) =>
@@ -33,7 +35,23 @@ export function Saves(props: { id: string; name: string }) {
         () => props.id,
         (id) => call<SavesView>('saves_view', { id })
     );
+    const [others, { refetch: relist }] = createResource(
+        () => props.id,
+        (id) => call<SaveSources>('saves_sources', { id })
+    );
+    const [transferring, setTransferring] = createSignal(false);
     const [busy, setBusy] = createSignal(false);
+    const transfer = (source: SaveSource) => {
+        setTransferring(false);
+        act(
+            () => call('saves_transfer', { id: props.id, from: source.id }),
+            (kept) =>
+                kept
+                    ? `Saves copiados para o ${props.name}. Para desfazer: Restaurar "Antes de trazer de outro port".`
+                    : `Saves copiados para o ${props.name}.`,
+            true
+        );
+    };
     const [restoring, setRestoring] = createSignal<SaveBackup | null>(null);
     // `null` from backup and import means nothing was done (unchanged saves, dialog closed); a
     // restore answers nothing at all and always says it worked.
@@ -52,6 +70,7 @@ export function Saves(props: { id: string; name: string }) {
         } finally {
             setBusy(false);
             refetch();
+            relist();
         }
     };
 
@@ -71,7 +90,16 @@ export function Saves(props: { id: string; name: string }) {
                         icon={shield}
                         actions={
                             <Show when={v().known}>
-                                <div class="flex gap-2">
+                                <div class="flex flex-wrap justify-end gap-2">
+                                    <Show when={settled(others)?.sources.length}>
+                                        <Button
+                                            kind="outline"
+                                            disabled={busy() || playing() !== null || anyBusy()}
+                                            onClick={() => setTransferring(true)}
+                                        >
+                                            Trazer de outro port
+                                        </Button>
+                                    </Show>
                                     <Button
                                         kind="outline"
                                         disabled={busy()}
@@ -113,6 +141,13 @@ export function Saves(props: { id: string; name: string }) {
                             Pasta: {v().dir ?? '—'}
                             {v().exists ? '' : ' (ainda não existe: jogue uma vez)'}
                         </p>
+                        <Show when={settled(others)?.hasSaves === false && settled(others)?.sources[0]}>
+                            {(first) => (
+                                <p class="shrink-0 text-sm text-ink">
+                                    Este port ainda não tem saves. O {first().names[0]} tem: use "Trazer de outro port".
+                                </p>
+                            )}
+                        </Show>
                         <Show when={v().shared.length}>
                             <Note>
                                 Esta pasta é a mesma de: {v().shared.join(', ')}. Restaurar troca os saves deles também.
@@ -157,6 +192,16 @@ export function Saves(props: { id: string; name: string }) {
                                 </For>
                             </div>
                         </Show>
+                    </Show>
+                    <Show when={transferring() && settled(others)}>
+                        {(list) => (
+                            <TransferSaves
+                                name={props.name}
+                                list={list()}
+                                onClose={() => setTransferring(false)}
+                                onConfirm={transfer}
+                            />
+                        )}
                     </Show>
                     <Show when={restoring()}>
                         {(b) => (

@@ -15,6 +15,7 @@ import reload from '@/icons/refresh-cw.svg?raw';
 import star from '@/icons/star.svg?raw';
 import { compatText, compatTone } from '@/launcher/compat';
 import { LabCredit } from '@/launcher/LabCredit';
+import { InstallFromFile, LocalMods } from '@/launcher/pages/LocalMod';
 import { busy as anyBusy, boot, LAB_SITE, labOn, playing, portName, pushBanner } from '@/launcher/store';
 import type { Mod, ModPreview, ModRelease, ModsView } from '@/launcher/types';
 import { call, open, reason, settled } from '@/lib/api';
@@ -98,16 +99,19 @@ export function Mods() {
                 title="Mods"
                 subtitle="Mods do PortWatch, baixados da release oficial do autor"
                 actions={
-                    <Button
-                        kind="outline"
-                        square
-                        disabled={view.loading}
-                        title="Recarregar os mods"
-                        onClick={() => setForce({ force: true })}
-                    >
-                        <Glyph svg={reload} class={`size-4 ${view.loading ? 'animate-spin' : ''}`} />
-                        <span class="sr-only">Recarregar</span>
-                    </Button>
+                    <div class="flex gap-3">
+                        <InstallFromFile onDone={() => setForce({ force: false })} />
+                        <Button
+                            kind="outline"
+                            square
+                            disabled={view.loading}
+                            title="Recarregar os mods"
+                            onClick={() => setForce({ force: true })}
+                        >
+                            <Glyph svg={reload} class={`size-4 ${view.loading ? 'animate-spin' : ''}`} />
+                            <span class="sr-only">Recarregar</span>
+                        </Button>
+                    </div>
                 }
             />
             <Switch>
@@ -155,6 +159,15 @@ export function Mods() {
                                     ref={keepScroll('mods')}
                                     class="-mx-2 -mt-2 grid min-h-0 flex-1 auto-rows-min grid-cols-2 gap-3 overflow-y-auto px-2 pt-2 pb-6"
                                 >
+                                    <Show when={category() === 'all' && port()}>
+                                        {(p) => (
+                                            <LocalMods
+                                                view={v()}
+                                                port={p()}
+                                                onDone={() => setForce({ force: false })}
+                                            />
+                                        )}
+                                    </Show>
                                     <For each={list()}>
                                         {(mod) => (
                                             <ModCard

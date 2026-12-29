@@ -75,6 +75,16 @@ pub struct Port {
     /// Launch options the port's own README or docs document, curated by us.
     #[serde(default, deserialize_with = "lenient")]
     pub options: Vec<LaunchOption>,
+    /// Whether 6M opens on this port: `"works"` or `"fails"`; absent (or unknown) means not tested.
+    #[serde(default, deserialize_with = "sixm_support", skip_serializing_if = "Option::is_none")]
+    pub sixm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sixm_note: Option<String>,
+}
+
+fn sixm_support<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let raw = serde_json::Value::deserialize(d)?;
+    Ok(raw.as_str().filter(|s| ["works", "fails"].contains(s)).map(str::to_string))
 }
 
 /// A list where an item this version does not understand (new `kind`, other shape) is dropped alone.
@@ -385,6 +395,16 @@ mod tests {
         assert_eq!(manifest.runtimes.len(), runtimes, "every embedded runtime passes validation");
         let mods = serde_json::from_slice::<serde_json::Value>(raw).unwrap()["mods"].as_array().unwrap().len();
         assert_eq!(manifest.mods.len(), mods, "every embedded mod passes validation");
+    }
+
+    #[test]
+    fn sixm_support_is_optional_and_only_known_words_count() {
+        let port = |extra: &str| serde_json::from_str::<Port>(&format!(r#"{{"id":"a","name":"A","repo":"o/r","variants":{{}}{extra}}}"#)).unwrap();
+        assert_eq!(port("").sixm, None);
+        assert_eq!(port(r#","sixm":"works","sixmNote":"ok""#).sixm.as_deref(), Some("works"));
+        assert_eq!(port(r#","sixm":"fails""#).sixm.as_deref(), Some("fails"));
+        assert_eq!(port(r#","sixm":"maybe""#).sixm, None);
+        assert_eq!(port(r#","sixm":true"#).sixm, None);
     }
 
     #[test]

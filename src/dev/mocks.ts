@@ -53,6 +53,10 @@ const modsInstalled = new Set<string>(
     scenario === 'vazio' ? [] : ['vodka/gta-vi-achievements', 'vodka/worldsmith-trainer-vi']
 );
 const modsOff = new Set<string>(['vodka/worldsmith-trainer-vi']);
+// ?cenario=queda starts with a mod from a file already there.
+let localMod = scenario === 'queda' || scenario === 'arquivo';
+let portSixm = scenario === 'sixm-instalado';
+let shortcutAsked = scenario === 'atalho';
 const MOD_NAMES: Record<string, string> = {
     'gta-vi-achievements': 'GTA VI Achievements',
     vicenativeels: 'ViceNativeELS',
@@ -89,6 +93,8 @@ const otherPlatforms = () =>
         access,
         portuguese
     })) satisfies Server[];
+let notesSeen = false;
+const updated = new Set<string>();
 let sessionDone = false;
 const mockOptions: Record<string, Record<string, string>> = { 'clancy-larp': { console: 'series-s', fps: '60' } };
 const SESSIONS: Session[] = [
@@ -177,8 +183,21 @@ function modsView(): ModsView {
             tag: key.endsWith('achievements') ? 'v3.1.0' : 'v1.1.0',
             file: '',
             sha256: null,
-            off: modsOff.has(key)
+            off: modsOff.has(key),
+            extra: [],
+            fromPc: null
         };
+    if (localMod)
+        Object.assign(installs, {
+            'vodka/pc:meumod-1.2': {
+                tag: 'do PC',
+                file: 'vodka\\mods\\MeuMod.asi',
+                sha256: null,
+                off: false,
+                extra: ['vodka\\mods\\Comum.dll'],
+                fromPc: 'MeuMod-1.2'
+            }
+        });
     return {
         updated: modsFixture.updated,
         saved: Date.now() / 1000 - 600,
@@ -517,6 +536,12 @@ const boot = (): Boot => ({
         backupKeep,
         wizardDone: scenario !== 'assistente',
         options: { vodka: { console: 'series-s' } },
+        updateNotes: Object.fromEntries(
+            (notesSeen ? [] : scenario === 'notas' ? ['vodka'] : [...updated]).map((id) => [
+                id,
+                { tag: id === 'vodka' ? 'v0.7.6' : (INSTALLED[id] ?? ''), notes: NOTES }
+            ])
+        ),
         autoUpdate: autoUpdateOn,
         following: followingIds,
         seenTags: {}
@@ -749,6 +774,23 @@ export async function mock(command: string, args: Record<string, unknown> = {}):
             });
         case 'sixm_open':
             return null;
+        case 'sixm_port_view':
+            return wait({
+                status: scenario === 'sixm-sem-loader' ? 'noLoader' : portSixm ? 'installed' : 'absent',
+                build: portSixm ? 214 : null,
+                removable: portSixm,
+                shared: null,
+                onlyFrom6m: false,
+                problem: null
+            });
+        case 'sixm_port_install':
+            return wait(null, 1500).then(() => {
+                portSixm = true;
+                return null;
+            });
+        case 'sixm_port_remove':
+            portSixm = false;
+            return wait(null);
         case 'changelog':
             return changelog();
         case 'game_detect':
@@ -829,6 +871,18 @@ export async function mock(command: string, args: Record<string, unknown> = {}):
             return wait(
                 [
                     {
+                        label: 'Memória total',
+                        value: '23,9 GB (15,9 GB de RAM + 8,0 GB de paginação)',
+                        status: 'warn',
+                        help: 'Pouca para o VODKA, que pede 32 GB de RAM. Em Configurações avançadas do sistema > Desempenho > Avançado > Memória virtual, deixe o Windows gerenciar o arquivo de paginação e reinicie.'
+                    },
+                    {
+                        label: 'Disco do jogo',
+                        value: 'E: é um HD',
+                        status: 'warn',
+                        help: 'Em HD o jogo carrega devagar e engasga. Mova a pasta do jogo para um SSD e escolha a nova pasta em Configurações.'
+                    },
+                    {
                         label: 'Windows',
                         value: 'Windows 10 Pro 22H2 (build 19045)',
                         status: 'warn',
@@ -861,6 +915,56 @@ export async function mock(command: string, args: Record<string, unknown> = {}):
                 ],
                 700
             );
+        case 'play_pending':
+            return shortcutAsked;
+        case 'play_take': {
+            const asked = shortcutAsked;
+            shortcutAsked = false;
+            return asked ? 'vodka' : null;
+        }
+        case 'shortcut_info':
+            return {
+                exe: 'X:\\Users\\Joao\\AppData\\Local\\ImagicTheLauncher\\imagicthelauncher.exe',
+                args: `--play ${args.id}`
+            };
+        case 'shortcut_create':
+            return wait('X:\\Users\\Joao\\Desktop\\Jogar VODKA.lnk');
+        case 'crash_changes':
+            return wait({
+                changes: [
+                    {
+                        text: 'Versão do port: v0.7.5 → v0.7.6.',
+                        button: 'Voltar para a v0.7.5',
+                        undo: { do: 'rollback' }
+                    },
+                    {
+                        text: 'Mod ViceNativeELS foi instalado.',
+                        button: 'Desligar',
+                        undo: { do: 'mod', id: 'vicenativeels', on: false }
+                    },
+                    {
+                        text: 'Opção Console: Xbox Series X → Xbox Series S.',
+                        button: 'Voltar a opção',
+                        undo: { do: 'option', key: 'console', value: null }
+                    }
+                ],
+                offerNoMods: false
+            });
+        case 'modfile_pick':
+            return wait({ file: 'MeuMod-1.2.zip', ports: [{ id: 'vodka', name: 'VODKA' }] });
+        case 'modfile_preview':
+            return wait({
+                name: 'MeuMod-1.2',
+                files: [
+                    { dest: `${GAME}\\vodka\\mods\\MeuMod.asi`, replaces: false, keeps: false },
+                    { dest: `${GAME}\\vodka\\mods\\Comum.dll`, replaces: true, keeps: false },
+                    { dest: `${GAME}\\vodka\\mods\\MeuMod.ini`, replaces: true, keeps: true }
+                ],
+                leftOut: ['MeuMod-1.2/LEIAME.txt']
+            });
+        case 'modfile_install':
+            localMod = true;
+            return wait({ name: 'MeuMod-1.2', kept: ['MeuMod.ini'] }, 500);
         case 'port_mods': {
             const port = String(args.id);
             if (port !== 'vodka') return { dir: null, files: 0, parked: false, mods: [] };
@@ -874,8 +978,21 @@ export async function mock(command: string, args: Record<string, unknown> = {}):
                         tag: id.endsWith('achievements') ? 'v3.1.0' : 'v1.1.0',
                         file: `vodka\\mods\\${id}`,
                         off: modsOff.has(k),
-                        compat: compat(id, port)
+                        compat: compat(id, port),
+                        fromPc: false,
+                        files: 1
                     };
+                });
+            if (localMod)
+                mods.push({
+                    id: 'pc:meumod-1.2',
+                    name: 'MeuMod-1.2',
+                    tag: 'do PC',
+                    file: 'vodka\\mods\\MeuMod.asi',
+                    off: modsOff.has('vodka/pc:meumod-1.2'),
+                    compat: compat('', port),
+                    fromPc: true,
+                    files: 2
                 });
             return wait({ dir: `${GAME}\\vodka\\mods`, files: mods.length + 1, parked: false, mods });
         }
@@ -925,8 +1042,69 @@ export async function mock(command: string, args: Record<string, unknown> = {}):
                 keep: backupKeep
             });
         }
+        case 'saves_sources': {
+            const empty = scenario === 'sem-save';
+            return wait({
+                dir: 'X:\\Users\\Joao\\AppData\\Local\\clancy\\data\\7952987A',
+                hasSaves: !empty,
+                sources: [
+                    {
+                        id: 'vodka',
+                        names: ['VODKA', 'VODKA RDNA', 'Port Gellhorn'],
+                        dir: 'X:\\Users\\Joao\\AppData\\Local\\larp\\data\\7952987A',
+                        newest: NOW - 4000,
+                        size: 4_812_000,
+                        sameFormat: false
+                    },
+                    {
+                        id: 'kelvaroq',
+                        names: ['Kelvaroq'],
+                        dir: 'X:\\Users\\Joao\\AppData\\Local\\Kelvaroq\\data\\7952987A',
+                        newest: NOW - 500_000,
+                        size: 1_100_000,
+                        sameFormat: false
+                    }
+                ]
+            });
+        }
+        case 'notes_seen':
+            notesSeen = true;
+            return null;
+        case 'adopt_pick': {
+            const id = String(args.id);
+            return wait({
+                path: 'E:\\Downloads antigos\\MeuPort',
+                dest: `${GAME}\\${id}`,
+                inPlace: false,
+                exe: `${id}.exe`,
+                size: 187_400_000,
+                files: 214
+            });
+        }
+        case 'adopt_confirm':
+            INSTALLED[args.id as string] = 'desconhecida';
+            return wait(null, 900);
+        case 'disk_usage':
+            return wait(
+                {
+                    ports: [
+                        { id: 'vodka', name: 'VODKA', current: 1_460_000_000, previous: 1_390_000_000 },
+                        { id: 'clancy-larp', name: 'Clancy LARP', current: 412_000_000, previous: 0 },
+                        { id: 'fastermp', name: '6M', current: 16_000_000, previous: 0 }
+                    ],
+                    backups: 34_000_000,
+                    downloads: 188_000_000,
+                    disks: [{ name: 'E:\\', free: 61_000_000_000 }]
+                },
+                500
+            );
+        case 'downloads_clear':
+            return wait('Downloads guardados apagados: 179,3 MB liberados.', 500);
+        case 'previous_clear':
+            return wait('Versões anteriores apagadas: 1,3 GB liberados.', 500);
         case 'saves_backup':
         case 'saves_restore':
+        case 'saves_transfer':
             return wait(true, 500);
         case 'set_backup_keep':
             backupKeep = Number(args.keep);
@@ -1010,6 +1188,7 @@ export async function mock(command: string, args: Record<string, unknown> = {}):
             modsInstalled.add(`${args.port}/${args.id}`);
             return wait(null, 900);
         case 'mod_remove':
+            if (String(args.id).startsWith('pc:')) localMod = false;
             modsInstalled.delete(`${args.port}/${args.id}`);
             return wait(null, 300);
         case 'runtimes_install': {
@@ -1072,6 +1251,7 @@ export async function mock(command: string, args: Record<string, unknown> = {}):
                         'v0.7.7'
                 }))
                 .then((r) => {
+                    if (INSTALLED[args.id as string]) updated.add(args.id as string);
                     INSTALLED[args.id as string] = r.tag;
                     return r;
                 });
@@ -1091,7 +1271,10 @@ export async function mock(command: string, args: Record<string, unknown> = {}):
             return wait({ tag: 'v0.7.6' }, 600);
         case 'port_uninstall':
             if (!args.dry) delete INSTALLED[args.id as string];
-            return wait({ dir: `${GAME}\\${args.id}`, savesInside: args.id === 'vodka' }, args.dry ? 100 : 600);
+            return wait(
+                { dir: `${GAME}\\${args.id}`, savesInside: args.id === 'vodka', savesKnown: args.id !== 'leila' },
+                args.dry ? 100 : 600
+            );
         default:
             return null;
     }

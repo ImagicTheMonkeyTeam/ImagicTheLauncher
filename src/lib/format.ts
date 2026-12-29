@@ -29,6 +29,8 @@ export const percent = (value: number | null | undefined) => (value == null ? 'â
 export const megabytes = (bytes: number) =>
     `${(bytes / 1048576).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} MB`;
 
+export const size = (bytes: number) => (bytes < 1073741824 ? megabytes(bytes) : `${decimal(bytes / 1073741824)} GB`);
+
 export const day = (iso: string | null | undefined) => {
     if (!iso) return 'â€”';
     const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T12:00:00` : iso);

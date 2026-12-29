@@ -17,6 +17,9 @@ pub struct Session {
     pub fps: Option<Fps>,
     #[serde(default)]
     pub no_mods: bool,
+    /// Mods and options it started with, to tell what changed after a crash.
+    #[serde(default)]
+    pub setup: Option<crate::since::Setup>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -46,6 +49,7 @@ pub fn fps_from_log(text: &str) -> Option<Fps> {
 }
 
 const KEEP: usize = 20;
+// The last session that ended well stays even when older than that: it is what a crash is compared with.
 
 pub fn load(path: &Path) -> Vec<Session> {
     std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
@@ -56,13 +60,15 @@ pub fn add(path: &Path, session: Session) -> Result<(), String> {
     let mut all = load(path);
     all.push(session);
     let mut seen = std::collections::BTreeMap::<String, usize>::new();
+    let mut good = std::collections::BTreeSet::new();
     let mut kept: Vec<Session> = all
         .into_iter()
         .rev()
         .filter(|s| {
             let n = seen.entry(s.port.clone()).or_default();
             *n += 1;
-            *n <= KEEP
+            let last_good = crate::since::good(s) && good.insert(s.port.clone());
+            *n <= KEEP || last_good
         })
         .collect();
     kept.reverse();
@@ -131,6 +137,7 @@ mod tests {
             crashed: crashed(code, false),
             fps: fps.map(|avg| Fps { avg, low1: None, samples: 10 }),
             no_mods: false,
+            setup: None,
         }
     }
 
@@ -162,6 +169,13 @@ mod tests {
         assert_eq!(all.iter().filter(|x| x.port == "a").count(), 20);
         assert_eq!(all.iter().find(|x| x.port == "a").unwrap().seconds, 5, "oldest ones go first");
         assert_eq!(all.last().unwrap().port, "b");
+        let good = Session { setup: Some(Default::default()), ..s("c", "v1", 600, Some(0), None) };
+        add(&path, good.clone()).unwrap();
+        for i in 0..22 {
+            add(&path, s("c", "v2", i, Some(1), None)).unwrap();
+        }
+        let c: Vec<Session> = load(&path).into_iter().filter(|x| x.port == "c").collect();
+        assert_eq!((c.len(), &c[0]), (21, &good), "the last good one is not pushed out by crashes");
         std::fs::write(&path, b"{ broken").unwrap();
         assert!(load(&path).is_empty());
     }

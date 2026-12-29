@@ -38,6 +38,12 @@ export const [launcherUpdate, setLauncherUpdate] = createSignal<string | null>(n
 export const [runtimeProgress, setRuntimeProgress] = createSignal<RuntimeProgress | null>(null);
 export const [lastExit, setLastExit] = createSignal<ExitView | null>(null);
 export const [wizardOpen, setWizardOpen] = createSignal(false);
+/** A launch asked from outside the port's header found its files changed: the header asks what to do. */
+export const [exeChanged, setExeChanged] = createSignal<{ id: string; text: string; noMods: boolean } | null>(null);
+/** Bumped when something outside a block of the port page changes its mods or options. */
+export const [portEdited, setPortEdited] = createSignal(0);
+/** A shortcut asked for a port and it is not open yet: automatic updates wait. */
+let opening = false;
 /** Runtimes already in place during an "Instalar todos" (`<port>:<runtime>`, each port has its own
  * folder), shown as installed before the whole batch ends. */
 export const [runtimeDone, setRuntimeDone] = createSignal<string[]>([]);
@@ -52,7 +58,9 @@ export const [launching, setLaunching] = createSignal<string | null>(null);
 export const [cancelling, setCancelling] = createSignal<string | null>(null);
 /** The launcher's own update download (`update-progress`), drawn under its banner. */
 export const [launcherProgress, setLauncherProgress] = createSignal<Progress | null>(null);
-export const busy = () => !!launching() || !!runtimeProgress() || Object.keys(progress()).length > 0;
+/** "6M neste port" being put in or taken out. */
+export const [sixmWork, setSixmWork] = createSignal<{ id: string; removing: boolean } | null>(null);
+export const busy = () => !!launching() || !!runtimeProgress() || !!sixmWork() || Object.keys(progress()).length > 0;
 
 const [catalogRequest, setCatalogRequest] = createSignal({ force: false });
 export const [catalog] = createRoot(() =>
@@ -68,7 +76,7 @@ export function pushBanner(banner: Banner) {
     if (dismissed.has(banner.id)) return;
     setBanners((list) => [...list.filter((b) => b.id !== banner.id), banner]);
     // Confirmations go away on their own; errors and notices with an action wait for the person.
-    if (banner.tone === 'success' || (banner.tone === 'neutral' && !banner.action))
+    if ((banner.tone === 'success' || banner.tone === 'neutral') && !banner.action)
         setTimeout(() => setBanners((list) => list.filter((b) => b !== banner)), 6000);
 }
 
@@ -88,6 +96,38 @@ createRoot(() =>
 export function dismissBanner(id: string) {
     if (STANDING.test(id)) dismissed.add(id);
     setBanners((list) => list.filter((b) => b.id !== id));
+}
+
+/** Tag of an adopted port: the launcher cannot tell which release its files are. */
+export const UNKNOWN_TAG = 'desconhecida';
+
+/** Ports whose update notes are open (only when the person asks). */
+export const [notesOpen, setNotesOpen] = createSignal<string[] | null>(null);
+
+export async function markNotesSeen(ids: string[]) {
+    setNotesOpen(null);
+    await call('notes_seen', { ids }).catch(() => null);
+    await refreshBoot().catch(() => null);
+}
+
+const notesAction = (ids: string[]) => {
+    const unread = ids.filter((id) => boot()?.settings.updateNotes[id]);
+    return unread.length ? { label: 'O que mudou', run: () => setNotesOpen(unread) } : undefined;
+};
+
+export async function adoptPort(id: string, path: string) {
+    if (progress()[id]) return;
+    setProgress((p) => ({ ...p, [id]: { id, phase: 'copiando', done: 0, total: null } }));
+    try {
+        await call('adopt_confirm', { id, path });
+        pushBanner({ id: `port-result:${id}`, tone: 'success', text: `${portName(id)} adicionado. Já dá para jogar.` });
+        await refreshBoot().catch(() => null);
+        refetchCatalog();
+    } catch (error) {
+        pushBanner({ id: `port-result:${id}`, tone: 'danger', text: `Erro ao adicionar ${portName(id)}: ${error}` });
+    } finally {
+        endProgress(id);
+    }
 }
 
 export const labOn = () => manifest()?.lab === true;
@@ -122,14 +162,15 @@ export async function installPort(id: string, tag: string | null = null, repair 
     setProgress((p) => ({ ...p, [id]: { id, phase: 'baixando', done: 0, total: null } }));
     try {
         const install = await call<{ tag: string }>('port_install', { id, tag, repair });
+        await refreshBoot().catch(() => null);
+        refetchCatalog();
         if (!quiet)
             pushBanner({
                 id: `port-result:${id}`,
                 tone: 'success',
-                text: `${portName(id)} ${install.tag} ${repair ? 'reparado' : 'instalado'}.`
+                text: `${portName(id)} ${install.tag} ${repair ? 'reparado' : 'instalado'}.`,
+                action: repair ? undefined : notesAction([id])
             });
-        await refreshBoot().catch(() => null);
-        refetchCatalog();
         return true;
     } catch (error) {
         // "Cancelar": the .part stays and the next try goes on from there, so it is no failure.
@@ -202,6 +243,40 @@ export async function installRuntimes(id: string, name?: string) {
         pushBanner({ id: `rt-result:${id}`, tone: 'danger', text: `Erro nos runtimes do ${portName(id)}: ${error}` });
     } finally {
         setRuntimeProgress(null);
+    }
+}
+
+/** Downloads the 6M program first when it is not here, then has it install into the port. */
+export async function putSixm(id: string) {
+    if (sixmWork()) return;
+    setSixmWork({ id, removing: false });
+    try {
+        const client = await call<{ present: boolean }>('sixm_view');
+        // Its own banner says why a download failed.
+        if (!client.present && !(await installPort('fastermp', null, false, true))) return;
+        const remark = await call<string | null>('sixm_port_install', { id });
+        pushBanner({
+            id: `sixm:${id}`,
+            tone: remark ? 'neutral' : 'success',
+            text: remark ?? `6M instalado no ${portName(id)}.`
+        });
+    } catch (error) {
+        pushBanner({ id: `sixm:${id}`, tone: 'danger', text: `6M no ${portName(id)}: ${error}` });
+    } finally {
+        setSixmWork(null);
+    }
+}
+
+export async function takeSixm(id: string) {
+    if (sixmWork()) return;
+    setSixmWork({ id, removing: true });
+    try {
+        await call('sixm_port_remove', { id });
+        pushBanner({ id: `sixm:${id}`, tone: 'success', text: `6M tirado do ${portName(id)}.` });
+    } catch (error) {
+        pushBanner({ id: `sixm:${id}`, tone: 'danger', text: `6M no ${portName(id)}: ${error}` });
+    } finally {
+        setSixmWork(null);
     }
 }
 
@@ -317,8 +392,10 @@ async function pollPlaying() {
 
 const updatable = (view: PortView): Extract<Resolution, { kind: 'ready' }> | null => {
     const r = view.resolution;
+    // An adopted port is only updated when the person asks.
     if (r.kind !== 'ready' || r.test || view.pinned || !view.installedPresent || view.install?.tag === r.tag)
         return null;
+    if (view.install?.tag === UNKNOWN_TAG) return null;
     return r;
 };
 
@@ -350,7 +427,9 @@ async function updatesHere() {
  * "Atualizar". Pinned, test, missing and blocked ports are left alone. */
 async function checkInstalled(updates: { id: string; tag: string }[]) {
     const done: string[] = [];
+    const changed: string[] = [];
     for (const { id, tag } of updates) {
+        if (opening) break;
         if (!autoUpdate()) {
             pushBanner({
                 id: `port:${id}:${tag}`,
@@ -368,14 +447,18 @@ async function checkInstalled(updates: { id: string; tag: string }[]) {
         }
         if (playing() || busy()) break;
         pushBanner({ id: `auto:${id}`, tone: 'primary', text: `Atualizando ${portName(id)} para ${tag}…` });
-        if (await installPort(id, null, false, true)) done.push(`${portName(id)} ${tag}`);
+        if (await installPort(id, null, false, true)) {
+            done.push(`${portName(id)} ${tag}`);
+            changed.push(id);
+        }
         dismissBanner(`auto:${id}`);
     }
     if (done.length)
         pushBanner({
             id: 'auto-summary',
             tone: 'success',
-            text: `Atualizado sozinho: ${done.join(', ')}. Saves e configurações mantidos.`
+            text: `Atualizado sozinho: ${done.join(', ')}. Saves e configurações mantidos.`,
+            action: notesAction(changed)
         });
 }
 
@@ -408,6 +491,28 @@ async function refreshPorts() {
         await checkInstalled(updates);
     } finally {
         checking = false;
+    }
+}
+
+/** `--play` from a shortcut: the port page, then the same launch as "Jogar". */
+async function playFromShortcut() {
+    opening = true;
+    try {
+        const id = await call<string | null>('play_take');
+        if (!id) return;
+        setPage({ name: 'port', id });
+        await refreshBoot().catch(() => null);
+        if (playing() || launching()) {
+            const text = `${portName(playing() ?? launching() ?? id)} já está aberto ou abrindo.`;
+            pushBanner({ id: `launch:${id}`, tone: 'neutral', text });
+            return;
+        }
+        const changed = await launchPort(id);
+        if (changed) setExeChanged({ id, text: changed, noMods: false });
+    } catch (error) {
+        pushBanner({ id: 'shortcut', tone: 'danger', text: String(error) });
+    } finally {
+        opening = false;
     }
 }
 
@@ -472,7 +577,10 @@ export async function start() {
     });
     // The launcher update is checked beside the boot, never in front of it (a hung network must not
     // keep the window empty); the port's own auto-update waits for it so both never race.
-    const launcherCheck = checkLauncher(true);
+    // Opened by a shortcut: the game goes first, so the launcher only announces its own new version.
+    onEvent<null>('play-request', () => playFromShortcut());
+    const pending = call<boolean>('play_pending').catch(() => false);
+    const launcherCheck = pending.then((shortcut) => checkLauncher(!shortcut));
     let first: Boot;
     try {
         first = await call<Boot>('boot');
@@ -489,8 +597,10 @@ export async function start() {
     setPlaying(first.playing);
     const installed = Object.values(first.settings.installs).some((ports) => Object.keys(ports).length);
     if (!first.settings.wizardDone && !installed) setWizardOpen(true);
-    if (first.whatsNew.length) setWhatsNew(first.whatsNew);
-    else if (first.settings.lastSeenVersion !== first.version) call('mark_seen').catch(() => null);
+    const shortcut = await pending;
+    if (first.whatsNew.length) {
+        if (!shortcut) setWhatsNew(first.whatsNew);
+    } else if (first.settings.lastSeenVersion !== first.version) call('mark_seen').catch(() => null);
     const view = await call<ManifestView>('manifest_load', { force: false }).catch(() => null);
     setManifest(view);
     if (view?.removedNotice) pushBanner({ id: 'removed', tone: 'danger', text: view.removedNotice });
@@ -510,9 +620,13 @@ export async function start() {
                     });
             });
     refreshNews();
-    launcherCheck.then((updating) => {
-        if (!updating) refreshPorts();
-    });
+    // A shortcut's port is not updated on this pass, even if it could not open: the reason stays on
+    // screen as it was. The periodic check takes care of the rest.
+    if (shortcut) await playFromShortcut();
+    else
+        launcherCheck.then((updating) => {
+            if (!updating) refreshPorts();
+        });
     let last = Date.now();
     const periodic = () => {
         last = Date.now();

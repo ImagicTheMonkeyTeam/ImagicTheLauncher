@@ -1,3 +1,4 @@
+mod adopt;
 mod cache;
 mod config;
 mod crash;
@@ -8,6 +9,7 @@ mod github;
 mod install;
 mod lab;
 mod launch;
+mod localmod;
 mod manifest;
 mod mods;
 mod news;
@@ -19,10 +21,15 @@ mod saves;
 mod servers;
 mod sessions;
 mod settings;
+mod shortcut;
+mod since;
 mod sixm;
+mod sixm_port;
+mod space;
 mod support;
 mod system;
 mod tracker;
+mod transfer;
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -52,6 +59,10 @@ struct App {
     sixm: Mutex<Option<launch::Job>>,
     system: system::System,
     discord: std::sync::Arc<Mutex<Option<std::fs::File>>>,
+    /// Port id asked by a shortcut (`--play`), until the screen takes it.
+    play: Mutex<Option<String>>,
+    /// Mod file chosen in the dialog, with its SHA-256: the screen never sends a path.
+    picked_mod: Mutex<Option<(PathBuf, String)>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -68,6 +79,7 @@ struct Running {
     started: u64,
     /// Mods folder moved aside for "play without mods"; put back when the session ends.
     parked: Option<PathBuf>,
+    setup: since::Setup,
 }
 
 fn sessions_path() -> PathBuf {
@@ -155,6 +167,7 @@ impl App {
             crashed: sessions::crashed(ended.code, ended.stopped),
             fps: sessions::fps_from_log(&read_from(&log_path(&ended.id), u64::MAX, 8 << 20).0),
             no_mods: ended.parked.is_some(),
+            setup: Some(ended.setup.clone()),
         };
         let _ = sessions::add(&sessions_path(), session.clone());
         *self.last_session.lock().unwrap() = Some(session);
@@ -193,11 +206,13 @@ fn boot(app: State<App>) -> Boot {
     // A launcher closed during a "play without mods" session left the mods aside: put them back.
     // One closed in the middle of an install left `<port>.new` (marked as ours): it goes.
     if let (None, Some(dir)) = (app.playing(), app.settings().game_dir) {
+        for subdir in app.manifest().ports.iter().map(|p| p.subdir.clone()).chain([sixm::SUBDIR.to_string()]) {
+            let dest = Path::new(&dir).join(subdir);
+            install::clean_staged(&dest);
+            install::recover(&dest);
+        }
         for p in app.manifest().ports.iter().filter(|p| p.mods_dir.is_some()) {
             let _ = mods::unpark(&Path::new(&dir).join(&p.subdir).join(p.mods_dir.as_deref().unwrap_or_default().replace('/', "\\")));
-        }
-        for subdir in app.manifest().ports.iter().map(|p| p.subdir.clone()).chain([sixm::SUBDIR.to_string()]) {
-            install::clean_staged(&Path::new(&dir).join(subdir));
         }
     }
     let seen = s.last_seen_version.clone();
@@ -285,18 +300,23 @@ struct ManifestView {
     lab: bool,
 }
 
-#[tauri::command]
-async fn manifest_load(app: State<'_, App>, force: bool) -> Res<ManifestView> {
-    if let Some(url) = config::data_url("manifest.json") {
-        let signed = cache::fetch_signed(&app.http, &app.cache_dir, &url, 30 * 60, force, Manifest::embedded().revision, |b| Manifest::parse(b).is_some()).await;
+impl App {
+    async fn load_manifest(&self, force: bool) {
+        let Some(url) = config::data_url("manifest.json") else { return };
+        let signed = cache::fetch_signed(&self.http, &self.cache_dir, &url, 30 * 60, force, Manifest::embedded().revision, |b| Manifest::parse(b).is_some()).await;
         if signed.refused {
             log_line("launcher.log", "manifest.json publicado sem assinatura válida: ficou a cópia guardada ou a embutida");
         }
         if let Some((m, stale)) = signed.got.and_then(|g| Some((Manifest::parse(&g.body)?, g.stale))) {
             let (m, used) = m.over(Manifest::embedded());
-            *app.manifest.lock().unwrap() = (m, if !used { "embutido" } else if stale { "cache" } else { "remoto" });
+            *self.manifest.lock().unwrap() = (m, if !used { "embutido" } else if stale { "cache" } else { "remoto" });
         }
     }
+}
+
+#[tauri::command]
+async fn manifest_load(app: State<'_, App>, force: bool) -> Res<ManifestView> {
+    app.load_manifest(force).await;
     let (manifest, source) = app.manifest.lock().unwrap().clone();
     let s = app.settings();
     let removed_notice = s
@@ -397,8 +417,9 @@ impl App {
 async fn port_install(handle: AppHandle, app: State<'_, App>, id: String, tag: Option<String>, repair: Option<bool>) -> Res<Install> {
     let port = app.port(&id)?;
     let game_dir = app.game_dir()?;
-    // A repair downloads the installed version again and leaves the pin as it is.
-    let repair = repair == Some(true);
+    // A repair downloads the installed version again and leaves the pin as it is. An adopted port
+    // has no known version to repair: it gets the official one.
+    let repair = repair == Some(true) && app.settings().install(&id).is_none_or(|i| i.tag != adopt::UNKNOWN);
     let tag = match repair {
         true => Some(app.settings().install(&id).ok_or("Instale o port primeiro.")?.tag.clone()),
         false => tag,
@@ -432,6 +453,13 @@ async fn port_install(handle: AppHandle, app: State<'_, App>, id: String, tag: O
     };
     let downloads = install::downloads_dir();
     let file = downloads.join(install::download_name(&id, &picked.tag, &picked.asset.name));
+    if let Some(size) = picked.asset.size.filter(|_| !file.is_file()) {
+        let have = std::fs::metadata(format!("{}.part", file.display())).map_or(0, |m| m.len());
+        let zip = picked.asset.name.to_ascii_lowercase().ends_with(".zip");
+        let dest = game_dir.join(&port.subdir);
+        let carried = if zip { tokio::task::spawn_blocking(move || install::carried_size(&dest)).await.map_err(|e| e.to_string())? } else { 0 };
+        space::enough(&space::download_needs(&downloads, &game_dir, size, have, zip, carried), space::free)?;
+    }
     let fetched = async {
         let client = if official { sixm::download_client() } else { install::download_client() };
         install::download(&client, &picked.asset.url, &file, picked.asset.size, |d, t| emit("baixando", d, t)).await?;
@@ -457,7 +485,9 @@ async fn port_install(handle: AppHandle, app: State<'_, App>, id: String, tag: O
         let _ = std::fs::remove_file(&file);
     }
     let record = installed?;
+    let notes = picked.notes.clone().filter(|_| !official);
     app.update(|s| {
+        s.note_update(&id, &record, notes);
         s.record(&id, record.clone());
         match (&tag, repair) {
             (_, true) => None,
@@ -499,7 +529,7 @@ async fn port_place(app: &App, port: &manifest::Port, id: &str, game_dir: &Path,
     let exe = Path::new(&port.subdir).join(exe_rel.replace('/', "\\")).to_string_lossy().into_owned();
     let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
     let _ = std::fs::remove_file(&file);
-    let previous = current.as_ref().map(|i| i.tag.clone()).filter(|t| *t != picked.tag);
+    let previous = current.as_ref().map(|i| i.tag.clone()).filter(|t| *t != picked.tag && t != adopt::UNKNOWN);
     let before = match (&current, keep_old) {
         (Some(c), false) => c.before.clone(),
         (Some(c), true) => Some(Box::new(Install { before: None, ..c.clone() })),
@@ -526,6 +556,12 @@ fn keep_dirs(port: &manifest::Port) -> Vec<String> {
 
 fn saves_dir(game_dir: &Path, port: &manifest::Port) -> Option<PathBuf> {
     saves::resolve(&port.saves, &game_dir.join(&port.subdir), |v| std::env::var(v).ok())
+}
+
+/// Folders no save operation may replace (or hold).
+fn protected_dirs(game_dir: &Path, port: &manifest::Port) -> Vec<PathBuf> {
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from).unwrap_or_default();
+    vec![game_dir.join(&port.subdir), game_dir.to_path_buf(), env("USERPROFILE"), env("APPDATA"), env("LOCALAPPDATA"), env("SystemRoot"), config::data_dir()]
 }
 
 fn backups_dir(id: &str) -> PathBuf {
@@ -584,7 +620,11 @@ async fn port_rollback(app: State<'_, App>, id: String) -> Res<Install> {
     let record = Install { previous: Some(current.tag.clone()), before: Some(Box::new(Install { before: None, ..current })), ..*before };
     app.update(|s| {
         s.record(&id, record.clone());
-        s.pinned.insert(id.clone(), record.tag.clone());
+        s.update_notes.remove(&id);
+        match record.tag == adopt::UNKNOWN {
+            true => s.pinned.remove(&id),
+            false => s.pinned.insert(id.clone(), record.tag.clone()),
+        };
     })?;
     Ok(record)
 }
@@ -595,6 +635,8 @@ struct Uninstall {
     dir: String,
     /// Saves found inside the port folder: backed up before it goes.
     saves_inside: bool,
+    /// We know where this port keeps its saves, inside or outside its folder.
+    saves_known: bool,
 }
 
 /// Deletes an installed port: its folder and the versions kept beside it. Saves inside the folder
@@ -607,13 +649,20 @@ async fn port_uninstall(app: State<'_, App>, id: String, dry: bool) -> Res<Unins
     let install = app.settings().install(&id).cloned().ok_or("Este port não está instalado nesta pasta do jogo.")?;
     let ours = [config::data_dir(), app.cache_dir.clone(), install::downloads_dir()];
     let target = install::uninstall_target(&game_dir, &port.subdir, &install.exe, &ours)?;
-    let saves: Vec<PathBuf> = port
+    let titles = app.manifest().ports.iter().flat_map(|p| p.saves.iter().filter_map(|t| saves::title(t))).collect();
+    let mut saves: Vec<PathBuf> = port
         .saves
         .iter()
         .filter_map(|t| saves::resolve(std::slice::from_ref(t), &target, |v| std::env::var(v).ok()))
         .filter(|d| d.is_dir() && std::fs::canonicalize(d).is_ok_and(|c| c.starts_with(&target)))
         .collect();
-    let plan = Uninstall { dir: game_dir.join(&port.subdir).to_string_lossy().into_owned(), saves_inside: !saves.is_empty() };
+    // A save folder we were not told about goes with the port folder all the same.
+    for dir in saves::inside(&target, &titles) {
+        if !saves.iter().any(|s| std::fs::canonicalize(s).is_ok_and(|s| std::fs::canonicalize(&dir).is_ok_and(|d| d.starts_with(s)))) {
+            saves.push(dir);
+        }
+    }
+    let plan = Uninstall { dir: game_dir.join(&port.subdir).to_string_lossy().into_owned(), saves_inside: !saves.is_empty(), saves_known: !port.saves.is_empty() };
     if dry {
         return Ok(plan);
     }
@@ -839,6 +888,7 @@ async fn mod_install(app: State<'_, App>, id: String, port: String) -> Res<ModIn
     let old = app.settings().mods_here().get(&key).cloned();
     std::fs::create_dir_all(&target_dir).map_err(|e| install::io_message(&e))?;
     let target = target_dir.join(&name);
+    localmod::owner(&app.settings().mods_here(), &key, &[target.strip_prefix(&game).unwrap_or(&target).to_string_lossy().into_owned()])?;
     let copied = std::fs::copy(&file, &target).map_err(|e| install::io_message(&e));
     let _ = std::fs::remove_file(&file);
     copied?;
@@ -849,7 +899,7 @@ async fn mod_install(app: State<'_, App>, id: String, port: String) -> Res<ModIn
             let _ = std::fs::remove_file(game.join(&old.file));
         }
     }
-    let record = ModInstall { tag, file: rel, sha256: asset.sha256, off: false };
+    let record = ModInstall { tag, file: rel, sha256: asset.sha256, off: false, extra: vec![], from_pc: None, configs: Default::default() };
     app.update(|s| s.record_mod(key, Some(record.clone())))?;
     Ok(record)
 }
@@ -861,11 +911,8 @@ fn mod_remove(app: State<App>, id: String, port: String) -> Res<()> {
     let game = app.game_dir()?;
     let key = format!("{port}/{id}");
     if let Some(record) = app.settings().mods_here().get(&key) {
-        for file in [record.file.clone(), format!("{}{}", record.file, mods::OFF)] {
-            match std::fs::remove_file(game.join(file)) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(install::io_message(&e)),
-                _ => {}
-            }
+        for file in record.files() {
+            localmod::remove(&game, file)?;
         }
     }
     app.update(|s| s.record_mod(key, None))
@@ -878,7 +925,16 @@ fn mod_toggle(app: State<App>, id: String, port: String, on: bool) -> Res<()> {
     let game = app.game_dir()?;
     let key = format!("{port}/{id}");
     let mut record = app.settings().mods_here().get(&key).cloned().ok_or("Este mod não foi instalado pelo launcher.")?;
-    mods::switch(&game, &record.file, on)?;
+    let files: Vec<String> = record.files().cloned().collect();
+    for (i, file) in files.iter().enumerate() {
+        if let Err(e) = mods::switch(&game, file, on) {
+            // All of the mod or none of it.
+            for done in &files[..i] {
+                let _ = mods::switch(&game, done, !on);
+            }
+            return Err(e);
+        }
+    }
     record.off = !on;
     app.update(|s| s.record_mod(key, Some(record)))
 }
@@ -948,6 +1004,8 @@ struct PortMod {
     file: String,
     off: bool,
     compat: mods::Compat,
+    from_pc: bool,
+    files: usize,
 }
 
 #[derive(Serialize)]
@@ -974,7 +1032,9 @@ async fn port_mods(app: State<'_, App>, id: String) -> Res<PortModsView> {
     let mods = installed
         .into_iter()
         .map(|(mod_id, m)| PortMod {
-            name: facts.0.iter().find(|x| x.id == mod_id).map(|x| x.name.clone()).unwrap_or_else(|| mod_id.clone()),
+            name: m.from_pc.clone().unwrap_or_else(|| mod_name(&facts.0, &mod_id)),
+            from_pc: m.from_pc.is_some(),
+            files: 1 + m.extra.len(),
             compat: app.compat(&facts, &mod_id, &id),
             id: mod_id,
             tag: m.tag,
@@ -988,6 +1048,288 @@ async fn port_mods(app: State<'_, App>, id: String) -> Res<PortModsView> {
         dir: Some(dir.to_string_lossy().into_owned()),
         mods,
     })
+}
+
+fn mod_name(catalog: &[mods::Mod], id: &str) -> String {
+    catalog.iter().find(|x| x.id == id).map(|x| x.name.clone()).unwrap_or_else(|| id.strip_prefix("pc:").unwrap_or(id).to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PickedPort {
+    id: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PickedMod {
+    file: String,
+    ports: Vec<PickedPort>,
+}
+
+/// "Instalar de um arquivo": the dialog runs here, so only a file the person chose is ever read.
+#[tauri::command]
+async fn modfile_pick(handle: AppHandle, app: State<'_, App>) -> Res<Option<PickedMod>> {
+    use tauri_plugin_dialog::DialogExt;
+    let manifest = app.manifest();
+    let ports: Vec<PickedPort> = manifest
+        .ports
+        .iter()
+        .filter(|p| p.mods_dir.is_some() && manifest.blocked(&p.id).is_none() && app.port_installed(p))
+        .map(|p| PickedPort { id: p.id.clone(), name: p.name.clone() })
+        .collect();
+    if ports.is_empty() {
+        return Err("Instale um port com pasta de mods antes.".into());
+    }
+    let picked = tokio::task::spawn_blocking(move || {
+        let Some(picked) = handle.dialog().file().set_title("Instalar mod de um arquivo").add_filter("Mod (.zip, .asi, .dll)", &["zip", "asi", "dll"]).blocking_pick_file() else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|e| e.to_string())?;
+        let sha = install::sha256_file(&path).map_err(|e| install::io_message(&e))?;
+        Ok::<_, String>(Some((path, sha)))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let Some((path, sha)) = picked else { return Ok(None) };
+    let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    *app.picked_mod.lock().unwrap() = Some((path, sha));
+    Ok(Some(PickedMod { file, ports }))
+}
+
+struct LocalMod {
+    path: PathBuf,
+    package: localmod::Package,
+    game: PathBuf,
+    dir: PathBuf,
+    key: String,
+    old: Option<ModInstall>,
+    sha: String,
+}
+
+impl App {
+    /// The chosen file read again and checked against the port, for the preview and for the install.
+    fn local_mod(&self, port_id: &str) -> Res<LocalMod> {
+        let (path, sha) = self.picked_mod.lock().unwrap().clone().ok_or("Escolha o arquivo de novo.")?;
+        if !install::sha256_file(&path).is_ok_and(|now| now == sha) {
+            return Err("O arquivo mudou ou sumiu depois de escolhido. Escolha de novo.".into());
+        }
+        let (port, game, dir) = self.mods_target(port_id)?;
+        let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let package = localmod::read(&path, &port.name, &port.mods_accept, &folder)?;
+        let key = format!("{port_id}/{}", localmod::id_of(&path));
+        let installs = self.settings().mods_here();
+        let rels: Vec<String> = package.files.iter().map(|f| dir.join(&f.name).strip_prefix(&game).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+        localmod::owner(&installs, &key, &rels)?;
+        Ok(LocalMod { old: installs.get(&key).cloned(), path, package, game, dir, key, sha })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalFile {
+    dest: String,
+    replaces: bool,
+    /// Settings the person changed: theirs stays.
+    keeps: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalPreview {
+    name: String,
+    files: Vec<LocalFile>,
+    left_out: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalInstalled {
+    name: String,
+    /// Settings files left as the person had them.
+    kept: Vec<String>,
+}
+
+#[tauri::command(async)]
+fn modfile_preview(app: State<App>, port: String) -> Res<LocalPreview> {
+    let m = app.local_mod(&port)?;
+    let files = m
+        .package
+        .files
+        .iter()
+        .map(|f| {
+            let dest = m.dir.join(&f.name);
+            let keeps = dest.strip_prefix(&m.game).is_ok_and(|rel| localmod::edited(&m.game, m.old.as_ref(), &rel.to_string_lossy()));
+            LocalFile { replaces: dest.is_file(), keeps, dest: dest.to_string_lossy().into_owned() }
+        })
+        .collect();
+    Ok(LocalPreview { name: localmod::name_of(&m.path), files, left_out: m.package.left_out })
+}
+
+#[tauri::command(async)]
+fn modfile_install(app: State<App>, port: String) -> Res<LocalInstalled> {
+    let _guard = app.claim("a instalação do mod do PC".into(), "Feche o jogo antes de mexer nos mods.")?;
+    let m = app.local_mod(&port)?;
+    let done = localmod::install(&m.game, &m.dir, &m.package, m.old.as_ref())?;
+    let kept = done.kept.iter().filter_map(|r| Path::new(r).file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+    let mut rels = done.rels.into_iter();
+    let name = localmod::name_of(&m.path);
+    let file = rels.next().ok_or("O mod não tem nenhum arquivo.")?;
+    let record = ModInstall { tag: "do PC".into(), file, sha256: Some(m.sha), off: false, extra: rels.collect(), from_pc: Some(name.clone()), configs: done.configs };
+    app.update(|s| s.record_mod(m.key, Some(record)))?;
+    Ok(LocalInstalled { name, kept })
+}
+
+impl App {
+    /// What a session of `port` starts with: the mods the launcher installed and the chosen options.
+    fn setup(&self, port: &str, no_mods: bool) -> since::Setup {
+        let prefix = format!("{port}/");
+        let s = self.settings();
+        since::Setup {
+            mods: s.mods_here().into_iter().filter_map(|(k, m)| Some((k.strip_prefix(&prefix)?.to_string(), since::ModState { tag: match &m.from_pc { Some(_) => m.sha256.iter().flat_map(|h| h.chars().take(8)).collect(), None => m.tag }, on: !m.off && !no_mods }))).collect(),
+            options: s.options.get(port).cloned().unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "do", rename_all = "camelCase")]
+enum Undo {
+    /// The version kept on disk, without downloading.
+    Rollback,
+    Install { tag: String },
+    Mod { id: String, on: bool },
+    Option { key: String, value: Option<String> },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Difference {
+    text: String,
+    button: Option<String>,
+    undo: Option<Undo>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SinceView {
+    changes: Vec<Difference>,
+    offer_no_mods: bool,
+}
+
+/// For the crash block: what changed since the port last worked, with the way back for each.
+#[tauri::command]
+async fn crash_changes(app: State<'_, App>, id: String) -> Res<SinceView> {
+    let port = app.port(&id)?;
+    let game = app.game_dir()?;
+    let install = app.settings().install(&id).cloned().ok_or("Instale o port primeiro.")?;
+    let now = app.setup(&id, false);
+    let mods_files = port.mods_dir.as_deref().map(|d| game.join(&port.subdir).join(d.replace('/', "\\"))).and_then(|d| std::fs::read_dir(d).ok()).is_some_and(|r| r.flatten().any(|e| e.path().is_file()));
+    let (changes, offer_no_mods) = since::compare(&sessions::load(&sessions_path()), &id, &install.tag, &now, mods_files);
+    let catalog = if changes.iter().any(|c| matches!(c, since::Change::Mod { .. })) { app.mod_facts().await.0 } else { vec![] };
+    let kept = local_previous(&game, &port, &install);
+    let records = app.settings().mods_here();
+    let changes = changes
+        .into_iter()
+        .map(|c| match c {
+            since::Change::Version { from, to } => {
+                let undo = match kept.as_deref() == Some(from.as_str()) {
+                    true => Some(Undo::Rollback),
+                    // The version the person brought has no release to download.
+                    false => (from != adopt::UNKNOWN).then(|| Undo::Install { tag: from.clone() }),
+                };
+                Difference { text: format!("Versão do port: {from} → {to}."), button: undo.is_some().then(|| format!("Voltar para a {from}")), undo }
+            }
+            since::Change::Mod { id: mod_id, what, from, to, on } => {
+                let name = records.get(&format!("{id}/{mod_id}")).and_then(|m| m.from_pc.clone()).unwrap_or_else(|| mod_name(&catalog, &mod_id));
+                let versions = if mod_id.starts_with("pc:") { String::new() } else { format!(" de {from} para {to}") };
+                let text = match what {
+                    "added" => format!("Mod {name} foi instalado."),
+                    "on" => format!("Mod {name} foi ligado."),
+                    "updated" => format!("Mod {name} foi atualizado{versions}{}.", if on { "" } else { " e agora está desligado" }),
+                    "off" => format!("Mod {name} foi desligado."),
+                    _ => format!("Mod {name} foi removido."),
+                };
+                let back = match (what, on) {
+                    ("removed", _) => None,
+                    (_, true) => Some(false),
+                    ("off", false) => Some(true),
+                    _ => None,
+                };
+                Difference { text, button: back.map(|on| if on { "Ligar".into() } else { "Desligar".into() }), undo: back.map(|on| Undo::Mod { id: mod_id, on }) }
+            }
+            since::Change::Option { key, from, to } => {
+                let option = port.options.iter().find(|o| o.key == key);
+                let label = |v: &Option<String>| match v {
+                    None => "padrão do port".to_string(),
+                    Some(v) => option.and_then(|o| o.values.iter().find(|c| &c.value == v)).map_or_else(|| v.clone(), |c| c.label.clone()),
+                };
+                Difference {
+                    text: format!("Opção {}: {} → {}.", option.map_or(key.as_str(), |o| o.label.as_str()), label(&from), label(&to)),
+                    button: option.map(|_| "Voltar a opção".into()),
+                    undo: option.map(|_| Undo::Option { key, value: from }),
+                }
+            }
+        })
+        .collect();
+    Ok(SinceView { changes, offer_no_mods })
+}
+
+/// A shortcut asked for a port and the screen has not taken it yet: updates wait.
+#[tauri::command]
+fn play_pending(app: State<App>) -> bool {
+    app.play.lock().unwrap().is_some()
+}
+
+/// The port a shortcut asked for, once. The id comes from the command line: only one in our list
+/// passes, and the list is the published one, so a port taken out of it does not open by shortcut.
+#[tauri::command]
+async fn play_take(app: State<'_, App>) -> Res<Option<String>> {
+    let Some(id) = app.play.lock().unwrap().take() else { return Ok(None) };
+    app.load_manifest(false).await;
+    app.shortcut_port(&id)?;
+    Ok(Some(id))
+}
+
+impl App {
+    fn shortcut_port(&self, id: &str) -> Res<manifest::Port> {
+        if id == sixm::ID {
+            return Err("O 6M abre pela página Servidores, não por atalho.".into());
+        }
+        self.port(id).map_err(|e| format!("O atalho pede o port \"{id}\". {e}"))
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShortcutInfo {
+    exe: String,
+    args: String,
+}
+
+fn launcher_exe() -> Res<PathBuf> {
+    std::env::current_exe().map_err(|e| format!("Não foi possível achar o launcher: {e}"))
+}
+
+/// Path and parameters to copy into Steam ("Adicionar um jogo não Steam"). Steam's files are not touched.
+#[tauri::command]
+fn shortcut_info(app: State<App>, id: String) -> Res<ShortcutInfo> {
+    app.shortcut_port(&id)?;
+    Ok(ShortcutInfo { exe: launcher_exe()?.to_string_lossy().into_owned(), args: shortcut::arguments(&id) })
+}
+
+#[tauri::command(async)]
+fn shortcut_create(app: State<App>, id: String) -> Res<String> {
+    let port = app.shortcut_port(&id)?;
+    let lnk = shortcut::create(&shortcut::desktop()?, &port.name, &launcher_exe()?, &port.id)?;
+    Ok(lnk.to_string_lossy().into_owned())
+}
+
+/// Left by a launcher update: the installer reopens with the same arguments, and an old `--play`
+/// must not start the game again by itself.
+fn after_update_mark() -> PathBuf {
+    config::data_dir().join("apos-atualizar")
 }
 
 impl App {
@@ -1203,6 +1545,136 @@ impl App {
     }
 }
 
+/// The notes of these updates were read (or dismissed).
+#[tauri::command(async)]
+fn notes_seen(app: State<App>, ids: Vec<String>) -> Res<()> {
+    app.update(|s| s.update_notes.retain(|id, _| !ids.contains(id)))
+}
+
+/// A port installed here, as "6M neste port" needs it.
+struct SixmTarget {
+    port: manifest::Port,
+    game: PathBuf,
+    dir: PathBuf,
+    exe: PathBuf,
+    engine: Option<PathBuf>,
+}
+
+impl App {
+    fn sixm_target(&self, id: &str) -> Res<SixmTarget> {
+        let port = self.port(id)?;
+        if id == sixm::ID || !self.port_installed(&port) {
+            return Err("Instale o port primeiro.".into());
+        }
+        let game = self.game_dir()?;
+        let dir = game.join(&port.subdir);
+        let exe = game.join(&self.settings().install(id).ok_or("Instale o port primeiro.")?.exe);
+        let engine = sixm_port::engine(&dir, &exe, port.launch.args.iter().any(|a| a.contains("{gameExe}")));
+        Ok(SixmTarget { port, game, dir, exe, engine })
+    }
+
+    /// The downloaded 6M program, unchanged since its install; `None` until it is downloaded.
+    fn sixm_program(&self, game: &Path) -> Res<Option<PathBuf>> {
+        let Some(install) = self.settings().install(sixm::ID).cloned() else { return Ok(None) };
+        let exe = game.join(&install.exe);
+        if !exe.is_file() {
+            return Ok(None);
+        }
+        if let Some(changed) = launch::exe_changed(&exe, install.exe_sha256.as_deref()).or_else(|| launch::files_changed(&game.join(sixm::SUBDIR))) {
+            return Err(format!("{changed} Em Servidores, instale o 6M de novo."));
+        }
+        Ok(Some(exe))
+    }
+
+    /// Asks the 6M program where it would work in this port; changes nothing.
+    fn sixm_check(&self, t: &SixmTarget, engine: &Path, program: &Path) -> Res<(sixm_port::Checked, PathBuf)> {
+        let game_exe = game::game_exe(&t.game).ok_or("A pasta do jogo não tem o game_scarlett_master.exe.")?;
+        let profile = sixm_port::profile(&config::data_dir().join("6m"), &game_exe)?;
+        let done = sixm_port::run(program, &sixm_port::args(engine, &profile, "--check"), sixm_port::CHECK_LIMIT)?;
+        Ok((sixm_port::check(&done, engine), profile))
+    }
+
+    fn sixm_closed(&self, t: &SixmTarget) -> Res<()> {
+        if self.sixm.lock().unwrap().as_ref().is_some_and(|j| j.active() > 0) {
+            return Err("O 6M está aberto. Feche-o antes.".into());
+        }
+        if sixm_port::running(&t.exe) || t.engine.as_deref().is_some_and(sixm_port::running) {
+            return Err(format!("O {} está aberto. Feche-o antes.", t.port.name));
+        }
+        Ok(())
+    }
+
+    fn sixm_port_status(&self, id: &str) -> Res<sixm_port::View> {
+        let t = self.sixm_target(id)?;
+        let Some(engine) = t.engine.clone() else {
+            let mut view = sixm_port::view(&t.dir, &t.exe, None);
+            view.status = sixm_port::Status::NoEngine;
+            return Ok(view);
+        };
+        let checked = match self.sixm_program(&t.game) {
+            Ok(Some(program)) => Some(self.sixm_check(&t, &engine, &program).map_or_else(sixm_port::Checked::Failed, |c| c.0)),
+            Ok(None) => None,
+            Err(e) => Some(sixm_port::Checked::Failed(e)),
+        };
+        Ok(sixm_port::view(&t.dir, &engine, checked.as_ref()))
+    }
+
+    /// `Ok(Some(remark))`: it ran well, with something the person should know.
+    fn sixm_port_put(&self, id: &str) -> Res<Option<String>> {
+        let t = self.sixm_target(id)?;
+        let _guard = self.claim(format!("a instalação do 6M no {}", t.port.name), "Feche o jogo antes de instalar o 6M.")?;
+        self.sixm_closed(&t)?;
+        let engine = t.engine.clone().ok_or("Não sabemos qual programa deste port é o motor. O 6M não foi instalado.")?;
+        let program = self.sixm_program(&t.game)?.ok_or("Baixe o 6M primeiro.")?;
+        let (checked, profile) = self.sixm_check(&t, &engine, &program)?;
+        let plan = match checked {
+            sixm_port::Checked::Ready(plan) => plan,
+            sixm_port::Checked::NoLoader => return Err("Este port não carrega mods: o 6M não roda nele.".into()),
+            sixm_port::Checked::Failed(why) => return Err(why),
+        };
+        let before = sixm_port::present(&plan);
+        let done = sixm_port::run(&program, &sixm_port::args(&engine, &profile, "--install-only"), sixm_port::INSTALL_LIMIT);
+        // Recorded even after a failure: one file may have gone in.
+        sixm_port::record(&plan, before)?;
+        let done = done?;
+        if !done.ok {
+            return Err(sixm_port::explain(&done.err));
+        }
+        Ok(sixm_port::remark(&done))
+    }
+
+    fn sixm_port_take(&self, id: &str) -> Res<()> {
+        let t = self.sixm_target(id)?;
+        let _guard = self.claim(format!("a remoção do 6M do {}", t.port.name), "Feche o jogo antes de tirar o 6M.")?;
+        self.sixm_closed(&t)?;
+        let engine = t.engine.clone().unwrap_or_else(|| t.exe.clone());
+        let checked = match (&t.engine, self.sixm_program(&t.game)) {
+            (Some(engine), Ok(Some(program))) => self.sixm_check(&t, engine, &program).ok().map(|c| c.0),
+            _ => None,
+        };
+        let plan = match &checked {
+            Some(sixm_port::Checked::Ready(plan)) => Some(plan),
+            _ => None,
+        };
+        sixm_port::remove(&sixm_port::folders(&t.dir, &engine, plan))
+    }
+}
+
+#[tauri::command(async)]
+fn sixm_port_view(app: State<App>, id: String) -> Res<sixm_port::View> {
+    app.sixm_port_status(&id)
+}
+
+#[tauri::command(async)]
+fn sixm_port_install(app: State<App>, id: String) -> Res<Option<String>> {
+    app.sixm_port_put(&id)
+}
+
+#[tauri::command(async)]
+fn sixm_port_remove(app: State<App>, id: String) -> Res<()> {
+    app.sixm_port_take(&id)
+}
+
 /// `Ok(Some(message))` means the port's exe changed since install and nothing was opened; the
 /// screen offers to repair or to open anyway (`force`).
 #[tauri::command]
@@ -1230,6 +1702,7 @@ async fn port_launch(app: State<'_, App>, id: String, force: Option<bool>, no_mo
     })
     .await;
     let plan = app.plan(&port, &game_dir, &install)?;
+    let setup = app.setup(&id, no_mods == Some(true));
     let mods_dir = port.mods_dir.as_deref().map(|d| game_dir.join(&port.subdir).join(d.replace('/', "\\")));
     let parked = match (no_mods == Some(true), mods_dir) {
         (true, Some(dir)) => mods::park(&dir)?.then_some(dir),
@@ -1244,7 +1717,7 @@ async fn port_launch(app: State<'_, App>, id: String, force: Option<bool>, no_mo
             return Err(e);
         }
     };
-    let running = Running { id: id.clone(), child, job, code: None, stopped: false, tag: install.tag.clone(), started: config::now(), parked };
+    let running = Running { id: id.clone(), child, job, code: None, stopped: false, tag: install.tag.clone(), started: config::now(), parked, setup };
     *app.child.lock().unwrap() = Some(running);
     app.presence(Some(port.name.clone()));
     app.update(|s| s.selected = Some(id))?;
@@ -1291,10 +1764,28 @@ fn wizard_done(app: State<App>, done: bool) -> Res<()> {
     app.update(|s| s.wizard_done = done)
 }
 
-/// "Checar meu PC": Windows, D3D12, Resizable BAR, TDR and video driver, read only.
+/// "Checar meu PC": Windows, video card, memory and disks, read only.
 #[tauri::command]
-async fn pc_check() -> Res<Vec<system::Check>> {
-    tokio::task::spawn_blocking(|| system::checks(&system::facts())).await.map_err(|e| e.to_string())
+async fn pc_check(app: State<'_, App>) -> Res<Vec<system::Check>> {
+    // The memory each port asks for is PortWatch's figure; without it the check only shows the numbers.
+    let catalog = app.community(false).await.ok().map(|(c, _)| c);
+    let manifest = app.manifest();
+    let s = app.settings();
+    let installs = s.game_dir.as_deref().and_then(|d| s.installs.get(&settings::game_key(d)));
+    let installed: Vec<&manifest::Port> = manifest.ports.iter().filter(|p| installs.is_some_and(|i| i.contains_key(&p.id))).collect();
+    let asked = if installed.is_empty() { manifest.ports.iter().collect() } else { installed };
+    let need = catalog.and_then(|c| asked.iter().filter_map(|p| Some((c.build(&p.id)?.ram_gb?, p.name.clone()))).max_by(|a, b| a.0.total_cmp(&b.0)));
+    let package = installs.and_then(|i| i.iter().filter(|(id, _)| *id != sixm::ID).map(|(_, i)| i.size).max());
+    let game = s.game_dir.map(PathBuf::from);
+    tokio::task::spawn_blocking(move || {
+        let mut facts = system::facts();
+        facts.need = need;
+        facts.package = package;
+        system::resources(&mut facts, game.as_deref());
+        system::checks(&facts)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 // Async: o plano confere o exe na pasta do jogo, que pode ser um disco lento ou desconectado.
@@ -1492,8 +1983,7 @@ async fn saves_restore(app: State<'_, App>, id: String, name: String) -> Res<boo
     let game_dir = app.game_dir()?;
     let dir = saves_dir(&game_dir, &port).ok_or("Não sabemos onde este port guarda os saves.")?;
     let keep = app.backup_keep();
-    let env = |k: &str| std::env::var_os(k).map(PathBuf::from).unwrap_or_default();
-    let protected = vec![game_dir.join(&port.subdir), game_dir, env("USERPROFILE"), env("APPDATA"), env("LOCALAPPDATA"), env("SystemRoot"), config::data_dir()];
+    let protected = protected_dirs(&game_dir, &port);
     tokio::task::spawn_blocking(move || {
         let backups = backups_dir(&id);
         let file = backups.join(&name);
@@ -1808,7 +2298,11 @@ async fn update_install(handle: AppHandle, app: State<'_, App>) -> Res<()> {
             let _ = handle.emit("update-progress", Progress { id: "launcher".into(), phase: "baixando", done, total });
         }
     };
-    update.download_and_install(progress, || {}).await.map_err(|e| e.to_string())?;
+    let _ = std::fs::write(after_update_mark(), b"");
+    if let Err(e) = update.download_and_install(progress, || {}).await {
+        let _ = std::fs::remove_file(after_update_mark());
+        return Err(e.to_string());
+    }
     handle.restart()
 }
 
@@ -1840,8 +2334,23 @@ pub fn run() {
         sixm: Mutex::new(None),
         system: system::detect(),
         discord: Default::default(),
+        play: Mutex::new(shortcut::play_arg(&std::env::args().collect::<Vec<_>>()).filter(|_| std::fs::remove_file(after_update_mark()).is_err())),
+        picked_mod: Default::default(),
     };
+    let _ = std::fs::remove_file(after_update_mark());
     tauri::Builder::default()
+        // First: a second launcher hands its request to this window and exits.
+        .plugin(tauri_plugin_single_instance::init(|handle, args, _| {
+            if let Some(id) = shortcut::play_arg(&args) {
+                *handle.state::<App>().play.lock().unwrap() = Some(id);
+                let _ = handle.emit("play-request", ());
+            }
+            if let Some(window) = handle.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
@@ -1869,6 +2378,14 @@ pub fn run() {
             port_command,
             set_option,
             pc_check,
+            play_pending,
+            play_take,
+            shortcut_info,
+            shortcut_create,
+            crash_changes,
+            modfile_pick,
+            modfile_preview,
+            modfile_install,
             recommend,
             wizard_done,
             sessions_view,
@@ -1881,6 +2398,9 @@ pub fn run() {
             port_outside,
             sixm_view,
             sixm_open,
+            sixm_port_view,
+            sixm_port_install,
+            sixm_port_remove,
             port_launch,
             port_stop,
             port_exit,
@@ -1891,6 +2411,14 @@ pub fn run() {
             saves_restore,
             saves_import,
             saves_export,
+            transfer::saves_sources,
+            transfer::saves_transfer,
+            space::disk_usage,
+            space::downloads_clear,
+            space::previous_clear,
+            adopt::adopt_pick,
+            adopt::adopt_confirm,
+            notes_seen,
             set_backup_keep,
             playing,
             game_detect,
@@ -1934,6 +2462,8 @@ mod tests {
             sixm: Mutex::new(None),
             system: Default::default(),
             discord: Default::default(),
+            play: Default::default(),
+            picked_mod: Default::default(),
         }
     }
 
@@ -1950,7 +2480,7 @@ mod tests {
         assert!(app.busy.lock().unwrap().is_none());
         let child = std::process::Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
         *app.child.lock().unwrap() =
-            Some(Running { id: "vodka".into(), child, job: None, code: None, stopped: false, tag: "v1".into(), started: 0, parked: None });
+            Some(Running { id: "vodka".into(), child, job: None, code: None, stopped: false, tag: "v1".into(), started: 0, parked: None, setup: Default::default() });
         assert_eq!(app.claim("a instalação do VODKA".into(), "Feche o jogo.").err().unwrap(), "Feche o jogo.");
         assert_eq!(app.claim("a abertura do VODKA".into(), "").err().unwrap(), "O vodka já está aberto.");
         assert!(app.busy.lock().unwrap().is_none(), "a refused claim takes nothing");

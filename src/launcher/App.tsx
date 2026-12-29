@@ -17,12 +17,14 @@ import {
     clearBanner,
     dismissBanner,
     labOn,
+    notesOpen,
     page,
     setWhatsNew,
     start,
     whatsNew,
     wizardOpen
 } from '@/launcher/store';
+import { UpdateNotes } from '@/launcher/UpdateNotes';
 import { WindowBar } from '@/launcher/WindowBar';
 import { Wizard } from '@/launcher/Wizard';
 import { call } from '@/lib/api';
@@ -124,6 +126,9 @@ export function App() {
             </main>
             <Show when={wizardOpen()}>
                 <Wizard />
+            </Show>
+            <Show when={notesOpen()} keyed>
+                {(ids) => <UpdateNotes ids={ids} />}
             </Show>
             <Show when={!wizardOpen() && whatsNew()}>
                 {(sections) => (

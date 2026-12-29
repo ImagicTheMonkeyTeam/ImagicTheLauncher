@@ -4,7 +4,7 @@ import { Note } from '@/components/Note';
 import { SectionTitle } from '@/components/SectionTitle';
 import { Segmented } from '@/components/Segmented';
 import settings from '@/icons/settings.svg?raw';
-import { boot, copyText, playing, pushBanner } from '@/launcher/store';
+import { boot, copyText, playing, portEdited, pushBanner } from '@/launcher/store';
 import type { CommandView } from '@/launcher/types';
 import { call, reason, settled } from '@/lib/api';
 
@@ -16,13 +16,7 @@ export function LaunchOptions(props: { id: string }) {
         () => props.id,
         (id) => call<CommandView>('port_command', { id })
     );
-    createEffect(
-        on(
-            () => boot()?.settings.installs,
-            () => refetch(),
-            { defer: true }
-        )
-    );
+    createEffect(on([() => boot()?.settings.installs, portEdited], () => refetch(), { defer: true }));
     const choose = async (key: string, value: string) => {
         try {
             mutate(

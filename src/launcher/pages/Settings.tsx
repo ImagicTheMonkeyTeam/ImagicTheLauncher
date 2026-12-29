@@ -10,6 +10,7 @@ import { Toggle } from '@/components/Toggle';
 import check from '@/icons/checkmark-circle-02.svg?raw';
 import alert from '@/icons/circle-alert.svg?raw';
 import settings from '@/icons/settings.svg?raw';
+import { DiskSpace } from '@/launcher/pages/DiskSpace';
 import { PcCheck } from '@/launcher/pages/PcCheck';
 import {
     autoUpdate,
@@ -146,6 +147,7 @@ export function SettingsPage() {
                         onSelect={(value) => save(() => call('set_backup_keep', { keep: Number(value) }))}
                     />
                 </div>
+                <DiskSpace />
                 <SectionTitle>Suporte</SectionTitle>
                 <div class="flex items-center justify-between gap-4 rounded-field px-4 py-3 panel">
                     <span class="flex flex-col gap-1">

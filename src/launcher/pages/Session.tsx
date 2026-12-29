@@ -6,6 +6,7 @@ import { SectionTitle } from '@/components/SectionTitle';
 import alert from '@/icons/circle-alert.svg?raw';
 import clockIcon from '@/icons/clock-01.svg?raw';
 import file from '@/icons/file-search.svg?raw';
+import { Since } from '@/launcher/pages/Since';
 import {
     copyText,
     lastExit,
@@ -112,6 +113,7 @@ export function LastExit(props: { id: string }) {
                     <Button kind="outline" onClick={() => setLastExit(null)}>
                         Dispensar
                     </Button>
+                    <Since id={props.id} />
                 </div>
             )}
         </Show>

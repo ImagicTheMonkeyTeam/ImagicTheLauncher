@@ -37,8 +37,7 @@ export function PcCheck() {
                 <span class="flex flex-col gap-1">
                     <span class="text-sm text-ink">Checar meu PC</span>
                     <span class="text-xs text-soft">
-                        Windows, D3D12, Resizable BAR, TDR e driver de vídeo. Só leitura: o launcher não muda nada no
-                        PC.
+                        Windows, placa e driver de vídeo, memória e discos. Só leitura: o launcher não muda nada no PC.
                     </span>
                 </span>
                 <Button kind="outline" disabled={busy()} onClick={run}>

@@ -1,5 +1,21 @@
 # Novidades
 
+## v0.5.0 · 29/12/2026
+- NOVO: **Trazer de outro port**, em Saves: copia os saves de um port para outro. Os de agora ficam num backup antes.
+- NOVO: **Instalar 6M neste port**, na página do port: põe, atualiza ou tira o 6M. Ele ainda não foi testado em cada port; a página avisa.
+- NOVO: atalho **Jogar** na área de trabalho para cada port instalado, com a linha pronta para adicionar na Steam.
+- NOVO: depois de uma queda, o launcher mostra o que mudou desde a última vez que o port funcionou e deixa desfazer.
+- NOVO: instale mod de um arquivo do seu PC (.zip, .asi ou .dll), vendo antes onde cada arquivo vai.
+- NOVO: **Espaço em disco**, em Configurações: o que cada port ocupa, com limpeza de downloads e de versões anteriores. Antes de baixar, o launcher confere se cabe e diz quanto falta.
+- NOVO: **O que mudou** abre as notas do port depois que ele se atualiza.
+- NOVO: **Já tenho este port** adiciona um port que já está no seu PC, sem mexer na pasta original.
+- NOVO: os ports Suspect e Omega-VI podem ser instalados pelo launcher.
+- MELHOROU: **Checar meu PC** agora olha memória e paginação, HD ou SSD, espaço em disco e agendamento de GPU.
+- CORRIGIDO: as janelas de Desinstalar e Encerrar abriam coladas no topo.
+- CORRIGIDO: se a energia cai no meio de uma instalação, a versão anterior volta para o lugar quando o launcher abre.
+- CORRIGIDO: **Desinstalar** agora procura e guarda os saves que ficam dentro da pasta de qualquer port, mesmo dos que não dizem onde salvam.
+- CORRIGIDO: **Voltar para a anterior** não liga mais um mod que você tinha desligado.
+
 ## v0.4.0 · 29/12/2026
 - NOVO: visual próprio do launcher: cores, fonte, botões, abas e janelas novas. Tudo continua no mesmo lugar.
 - NOVO: a página **Servidores** mostra os servidores de todas as plataformas: FasterMP, VI:MP, AmericasM e LeonidaMP. Dá para filtrar por plataforma, ver só os servidores em português e buscar por nome ou tag. Cada servidor mostra se pede whitelist ou senha.

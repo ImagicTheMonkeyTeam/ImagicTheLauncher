@@ -1,7 +1,17 @@
 import type { JSX } from 'solid-js';
+import { Portal } from 'solid-js/web';
 import { useModal } from '@/lib/hooks';
 
-export function Modal(props: { title: string; actions: JSX.Element; onClose: () => void; children: JSX.Element }) {
+type Props = { title: string; actions: JSX.Element; onClose: () => void; children: JSX.Element };
+
+/** Abre na área da página, seja qual for o bloco que a chamou: dentro do cabeçalho ela ficaria presa a ele. */
+export const Modal = (props: Props) => (
+    <Portal mount={document.querySelector('main') ?? undefined}>
+        <Sheet {...props} />
+    </Portal>
+);
+
+function Sheet(props: Props) {
     let sheet: HTMLElement | undefined;
     useModal(
         () => sheet,
